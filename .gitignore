@@ -20,6 +20,9 @@ cover.out
 # Private dev docs (not committed)
 docs/dev/
 
+# Private project management (ADR-003: STATUS, HANDOFF, kanban)
+.pm/
+
 # AI settings
 .claude/
 .goda/
