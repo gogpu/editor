@@ -680,9 +680,16 @@ func TestReturnedSlicesAppendSafe(t *testing.T) {
 // internal node a tree of N leaves has height <= ceil(log6 N); piece count
 // would be a looser denominator because pieces >= leaves.
 func TestPropertyHeightGate(t *testing.T) {
+	seeds, ops := 4, 5000
+	if raceEnabled {
+		// The race detector runs the per-op tree walk an order of magnitude
+		// slower; the full gate runs on the non-race CI legs. Under -race a
+		// shorter growth and shrink run still checks the bound.
+		seeds, ops = 1, 400
+	}
 	var total heightGateStats
-	for seed := uint64(1); seed <= 4; seed++ {
-		st := runHeightGateSeed(t, seed)
+	for seed := uint64(1); seed <= uint64(seeds); seed++ {
+		st := runHeightGateSeed(t, seed, ops)
 		if st.maxHeight > total.maxHeight {
 			total.maxHeight = st.maxHeight
 			total.worstBound = st.worstBound
@@ -699,13 +706,12 @@ type heightGateStats struct {
 	maxHeight, maxLeaves, maxPieces, worstBound int
 }
 
-func runHeightGateSeed(t *testing.T, seed uint64) heightGateStats {
+func runHeightGateSeed(t *testing.T, seed uint64, ops int) heightGateStats {
 	t.Helper()
 	rng := pct(0x4E16, seed)
 	raw := strings.ReplaceAll(randomTokenString(rng, 2000), "\r", "")
 	cur := NewText([]byte(raw))
 	oracle := raw
-	const ops = 5000
 	var st heightGateStats
 	for op := 0; op < ops; op++ {
 		specs := heightGateSpecs(rng, oracle, op < ops/2)
