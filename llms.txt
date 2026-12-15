@@ -1,0 +1,12 @@
+# gogpu/editor
+
+> Pure Go text and code editor widget: GPU-accelerated, embeddable, zero CGO.
+
+## Docs
+
+- [API Reference](https://pkg.go.dev/github.com/gogpu/editor)
+- [AGENTS.md](https://github.com/gogpu/editor/blob/main/AGENTS.md): AI agent instructions
+
+## Organization
+
+- [gogpu](https://github.com/gogpu)
