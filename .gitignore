@@ -1,37 +1,52 @@
-# IDE
+# Private — never committed (global rule; never `git add -f` these)
+.claude/
+.pm/
+.reference.md
+docs/dev/
+tmp/
+reference/
+
+# AI/IDE tooling state
+.gode/
+.goda/
+.goco/
+.mcp.json
 .idea/
 .vscode/
 *.swp
-*.swo
+*~
 
-# Binaries
+# Build and test artifacts (an extensionless cross-built binary of a main package: a root-anchored /<name> line per
+# repo, or build it with -o dist/<name>)
 *.exe
+*.exe~
+*.wasm
 *.dll
 *.so
 *.dylib
-
-# Logs
+*.test
+/*.out
+*.prof
+coverage.out
+coverage.txt
+coverage.html
 *.log
+*.bak
+*.orig
+/bin/
+/dist/
+/build/
 
-# Test coverage output
-cover.out
-*.coverprofile
+# Go workspace (local overrides only)
+go.work
+go.work.sum
 
-# Private dev docs (not committed)
-docs/dev/
+# Environment and secrets
+.env
+.env.*
+!.env.example
 
-# Private project management (ADR-003: STATUS, HANDOFF, kanban)
-.pm/
-
-# AI settings
-.claude/
-.goda/
-.goco/
-.gode/
-
-# Temporary files
-tmp/
-
-# OS
+# Logs and OS files
+*.log
 .DS_Store
 Thumbs.db

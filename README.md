@@ -10,9 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://pkg.go.dev/github.com/gogpu/editor"><img src="https://pkg.go.dev/badge/github.com/gogpu/editor.svg" alt="Go Reference"></a>
+  <a href="https://goreportcard.com/report/github.com/gogpu/editor"><img src="https://goreportcard.com/badge/github.com/gogpu/editor" alt="Go Report Card"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License"></a>
-  <a href="https://github.com/gogpu/editor"><img src="https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go" alt="Go Version"></a>
 </p>
+
+**Requirements:** Go 1.27 or newer
 
 ---
 
@@ -71,7 +74,7 @@ Part of the [gogpu](https://github.com/gogpu) Pure Go GPU ecosystem:
 
 ## Contributing
 
-Contributions welcome! Architecture decisions and open questions are tracked internally. Join the [discussion](https://github.com/gogpu/gogpu/discussions) to participate.
+Contributions welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow. Architecture decisions and open questions are discussed in the [RFC discussion](https://github.com/orgs/gogpu/discussions/495).
 
 ## License
 
