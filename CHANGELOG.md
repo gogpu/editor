@@ -14,4 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `document/` package, Phase 1a of the document model: immutable `Text` snapshots over a piece table with fixed
+  64 KiB chunks and a persistent B-tree (bulk build, split, concat with seam repair, single-leaf fast path,
+  multi-change edit, biased seek), `Load`/`NewText`/`Save` with the EOL/BOM rules and boundary hold-back,
+  UTF-8/UTF-16/UTF-32 positions, `Compact` with node and byte compaction, and a per-chunk line-start index.
 - Initial project structure.
