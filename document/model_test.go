@@ -945,3 +945,78 @@ func TestTransactionUnmarshalJSONErrors(t *testing.T) {
 		t.Fatalf("inconsistent nested changes MarshalJSON err = %v", err)
 	}
 }
+
+func TestTransactionTimeRejectsUnrepresentable(t *testing.T) {
+	badTimes := []struct {
+		name string
+		time time.Time
+	}{
+		{"year 10000", time.Date(10000, 3, 19, 13, 34, 56, 0, time.UTC)},
+		{"negative year", time.Date(-1, 3, 19, 13, 34, 56, 0, time.UTC)},
+		{"zone offset with seconds", time.Date(2026, 3, 19, 13, 34, 56, 0, time.FixedZone("x", 3*3600+30))},
+		{"zone offset past 24h", time.Date(2026, 3, 19, 13, 34, 56, 0, time.FixedZone("x", 25*3600))},
+	}
+	for _, tc := range badTimes {
+		t.Run(tc.name, func(t *testing.T) { checkUnrepresentableTimeRejected(t, tc.time) })
+	}
+}
+
+// checkUnrepresentableTimeRejected checks that every codec rejects a time that
+// cannot round-trip through RFC3339.
+func checkUnrepresentableTimeRejected(t *testing.T, tm time.Time) {
+	t.Helper()
+	tx := Transaction{BaseVersion: 1, Time: tm}
+	if _, err := tx.MarshalBinary(); err == nil {
+		t.Fatalf("MarshalBinary accepted %v", tm)
+	}
+	if _, err := tx.MarshalJSON(); err == nil {
+		t.Fatalf("MarshalJSON accepted %v", tm)
+	}
+	payload, err := tm.MarshalBinary()
+	if err != nil {
+		t.Fatalf("time.MarshalBinary: %v", err)
+	}
+	raw := []byte{binaryFormatVersion, 0x08} // time present
+	raw = appendLengthPrefixed(raw, payload)
+	raw = append(raw, 0, 0, 0, 0, 0)
+	var decoded Transaction
+	if err := decoded.UnmarshalBinary(raw); err == nil {
+		t.Fatalf("UnmarshalBinary accepted time %v", tm)
+	}
+}
+
+func TestTransactionTimeRoundTripBoundaries(t *testing.T) {
+	for _, tm := range []time.Time{
+		{},
+		time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.FixedZone("x", 24*3600)),
+		time.Date(2026, 12, 16, 10, 11, 12, 123456789, time.FixedZone("x", 3*3600)),
+	} {
+		checkTransactionTimeRoundTrip(t, tm)
+	}
+}
+
+// checkTransactionTimeRoundTrip checks binary and JSON round trips of tm.
+func checkTransactionTimeRoundTrip(t *testing.T, tm time.Time) {
+	t.Helper()
+	tx := Transaction{BaseVersion: 1, Time: tm}
+	bin, err := tx.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary(%v): %v", tm, err)
+	}
+	var binBack Transaction
+	if err := binBack.UnmarshalBinary(bin); err != nil {
+		t.Fatalf("UnmarshalBinary(%v): %v", tm, err)
+	}
+	js, err := tx.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON(%v): %v", tm, err)
+	}
+	var jsonBack Transaction
+	if err := jsonBack.UnmarshalJSON(js); err != nil {
+		t.Fatalf("UnmarshalJSON(%v): %v", tm, err)
+	}
+	if !propTimesEqual(binBack.Time, tm) || !propTimesEqual(jsonBack.Time, tm) {
+		t.Fatalf("round trip times = %v / %v, want %v", binBack.Time, jsonBack.Time, tm)
+	}
+}

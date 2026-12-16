@@ -992,6 +992,22 @@ func checkTransactionIsolate(v Isolate) error {
 	}
 }
 
+// validateTransactionTime reports whether t is zero or representable as an
+// RFC3339 timestamp that parses back to the same instant. RFC3339 limits the
+// year to four digits and zone offsets to whole minutes within ±24 hours, so
+// times outside that range cannot round-trip through the JSON form.
+func validateTransactionTime(t time.Time) error {
+	if t.IsZero() {
+		return nil
+	}
+	s := t.Format(time.RFC3339Nano)
+	back, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil || !back.Equal(t) {
+		return fmt.Errorf("document: transaction time %q is not representable in RFC3339", s)
+	}
+	return nil
+}
+
 // transactionFlags encodes the presence and boolean flags of a transaction.
 func transactionFlags(tx Transaction) byte {
 	var flags byte
@@ -1028,6 +1044,9 @@ func (tx Transaction) MarshalBinary() ([]byte, error) {
 	}
 	if !utf8.ValidString(tx.UserEvent) {
 		return nil, fmt.Errorf("document: transaction user event is not valid UTF-8")
+	}
+	if err := validateTransactionTime(tx.Time); err != nil {
+		return nil, err
 	}
 	out := make([]byte, 0, 64)
 	out = append(out, binaryFormatVersion, transactionFlags(tx))
@@ -1185,6 +1204,9 @@ func readTransactionTime(data []byte, off *int) (time.Time, error) {
 	if err := t.UnmarshalBinary(payload); err != nil {
 		return time.Time{}, fmt.Errorf("document: transaction time: %w", err)
 	}
+	if err := validateTransactionTime(t); err != nil {
+		return time.Time{}, err
+	}
 	return t, nil
 }
 
@@ -1244,6 +1266,9 @@ func (tx Transaction) MarshalJSON() ([]byte, error) {
 	}
 	if !utf8.ValidString(tx.UserEvent) {
 		return nil, fmt.Errorf("document: transaction user event is not valid UTF-8")
+	}
+	if err := validateTransactionTime(tx.Time); err != nil {
+		return nil, err
 	}
 	out := transactionJSON{
 		BaseVersion: tx.BaseVersion,
@@ -1325,6 +1350,9 @@ func decodeTransactionOptionalJSON(tx *Transaction, fields map[string]json.RawMe
 		t, err := time.Parse(time.RFC3339Nano, rawTime)
 		if err != nil {
 			return fmt.Errorf("document: invalid transaction time: %w", err)
+		}
+		if err := validateTransactionTime(t); err != nil {
+			return err
 		}
 		tx.Time = t
 	}
