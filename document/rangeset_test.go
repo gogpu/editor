@@ -238,8 +238,11 @@ func TestNewRangeSetPanics(t *testing.T) {
 		NewRangeSet([]Range[rsValue]{rsRange(3, 2, "a")}, false)
 	})
 	if strconv.IntSize == 64 {
+		// Values above MaxInt32 do not fit in int on 32-bit platforms.
+		one := 1
+		over := int(math.MaxInt32) + one
 		rsExpectPanic(t, "to above MaxInt32", "invalid range", func() {
-			NewRangeSet([]Range[rsValue]{Range[rsValue]{From: 0, To: int(math.MaxInt32) + 1, Value: rsValue{name: "a"}}}, false)
+			NewRangeSet([]Range[rsValue]{Range[rsValue]{From: 0, To: over, Value: rsValue{name: "a"}}}, false)
 		})
 	}
 }
