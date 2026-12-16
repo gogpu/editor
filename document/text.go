@@ -170,27 +170,64 @@ func (t *Text) Chunks(from, to int) iter.Seq[[]byte] {
 // Slice returns a fresh copy of bytes [from, to). Bad ranges or mid-rune
 // offsets panic.
 func (t *Text) Slice(from, to int) []byte {
-	t.checkRange(from, to)
-	out := make([]byte, 0, to-from)
-	if from == to {
-		return out
+	if from < 0 || to < from || to > t.Len() {
+		panic("document: range out of bounds")
 	}
+	if from == to {
+		t.checkRuneBoundary(from)
+		return make([]byte, 0)
+	}
+	// A single walk validates both rune boundaries and copies the bytes;
+	// byteAt-based boundary checks would add two tree seeks per call.
 	w := newPieceWalker(t.view(), t.chunks, t.root, t.rootIsLeaf, toInt32(from))
+	if !w.valid {
+		panic("document: range out of bounds")
+	}
+	data := w.data()
+	if from > 0 && data[0]&0xC0 == 0x80 {
+		panic("document: offset is inside a UTF-8 rune")
+	}
+	out := make([]byte, 0, to-from)
 	remain := to - from
-	for w.valid && remain > 0 {
-		data := w.data()
+	var lastData []byte
+	lastTake := 0
+	for remain > 0 {
 		take := len(data)
 		if take > remain {
 			take = remain
 		}
 		out = append(out, data[:take]...)
 		remain -= take
-		if take < len(data) {
-			break
+		lastData, lastTake = data, take
+		if remain > 0 {
+			w.next()
+			data = w.data()
 		}
-		w.next()
+	}
+	if to < t.Len() {
+		t.checkBoundaryAtStop(&w, lastData, lastTake)
 	}
 	return out
+}
+
+// checkBoundaryAtStop checks the byte at to after the Slice copy loop stopped:
+// it is either the next byte of the last piece or the first byte of the next
+// piece.
+func (t *Text) checkBoundaryAtStop(w *pieceWalker, data []byte, take int) {
+	if take < len(data) {
+		t.checkBoundaryByte(data[take])
+		return
+	}
+	w.next()
+	t.checkBoundaryByte(w.data()[0])
+}
+
+// checkBoundaryByte panics when b is a UTF-8 continuation byte, i.e. the
+// offset it sits at is inside a rune.
+func (t *Text) checkBoundaryByte(b byte) {
+	if b&0xC0 == 0x80 {
+		panic("document: offset is inside a UTF-8 rune")
+	}
 }
 
 // Bytes returns a fresh copy of the whole document.

@@ -20,6 +20,8 @@ const (
 	insertP50Gate     = 10 * time.Microsecond
 	insertP99Gate     = 100 * time.Microsecond
 	lineLookupP50Gate = 500 * time.Nanosecond
+	mapPosP50Gate     = 100 * time.Nanosecond
+	invertP50Gate     = time.Microsecond
 	allocPerEditGate  = 8
 	heapBudgetLimit   = 20 << 20
 )
@@ -59,7 +61,8 @@ func measureLatency(n, warmup int, op func(i int)) latencyStats {
 // another job on a shared CI runner), so the default test run measures and logs
 // the numbers without failing on them; the deterministic gates (alloc budget,
 // heap budget, height gate) always run. The thresholds are the ADR-001 v2.2
-// targets: insert P50 < 10us / P99 < 100us, line lookup P50 < 500ns.
+// targets: insert P50 < 10us / P99 < 100us, line lookup P50 < 500ns,
+// MapPos P50 < 100ns, Invert P50 < 1us.
 const perfGateEnv = "EDITOR_PERF_GATES"
 
 // requirePerfGatef fails the test when ok is false and the perf gate is
@@ -304,4 +307,88 @@ func TestPerfHeapBudget(t *testing.T) {
 	if heapInuse >= heapBudgetLimit {
 		t.Errorf("HeapInuse = %d, gate < %d", heapInuse, heapBudgetLimit)
 	}
+}
+
+// TestPerfMapPosGate checks the ADR-001 v2.2 MapPos P50 target (< 100 ns) on
+// a single-edit ChangeSet over a 1 MiB document. QPC has 100 ns tick
+// resolution and the measured timer overhead P50 is ~100 ns, so a single call
+// per sample cannot resolve the threshold; each sample times a batch of 64
+// MapPos calls over varied positions and the batch time is scaled to per-call.
+func TestPerfMapPosGate(t *testing.T) {
+	skipRace(t)
+	doc, cs := changeSetBenchFixture()
+	targets := makeMapPosTargets(cs)
+	var editFrom, editTo int
+	for ch := range cs.Changes(false) {
+		editFrom, editTo = ch.FromA, ch.ToA
+		break
+	}
+	const (
+		batch   = 64
+		samples = 2000
+	)
+	var sink int
+	stats, all := measureStableLatency(samples, 200, func(i int) {
+		for j := 0; j < batch; j++ {
+			tg := targets[(i*batch+j)&1023]
+			sink = cs.MapPos(tg.pos, tg.assoc)
+		}
+	})
+	if sink < 0 || sink > cs.NewLen() {
+		t.Fatalf("MapPos returned out-of-range position %d (NewLen %d)", sink, cs.NewLen())
+	}
+	perCall := latencyStats{
+		n:    stats.n,
+		mean: stats.mean / batch,
+		p50:  stats.p50 / batch,
+		p99:  stats.p99 / batch,
+		max:  stats.max / batch,
+	}
+	rounds := make([]string, len(all))
+	for i, st := range all {
+		rounds[i] = (st.p50 / batch).String()
+	}
+	overhead := measureLatency(1000, 100, func(int) {})
+	t.Logf("fixture: docLen=%d editFrom=%d editTo=%d insertLen=%d batch=%d",
+		doc.Len(), editFrom, editTo, len("REPLACEMENT"), batch)
+	t.Logf("timer overhead: n=%d mean=%v p50=%v p99=%v max=%v",
+		overhead.n, overhead.mean, overhead.p50, overhead.p99, overhead.max)
+	t.Logf("MapPos per-call latency: n=%d mean=%v p50=%v p99=%v max=%v (gate p50<%v; rounds p50: %s)",
+		perCall.n, perCall.mean, perCall.p50, perCall.p99, perCall.max,
+		mapPosP50Gate, strings.Join(rounds, " "))
+	requirePerfGatef(t, perCall.p50 < mapPosP50Gate, "MapPos P50 = %v, gate < %v", perCall.p50, mapPosP50Gate)
+}
+
+// TestPerfInvertGate checks the ADR-001 v2.2 Invert P50 target (< 1 us) on a
+// single-edit ChangeSet over the fragmented 1M-line fixture.
+func TestPerfInvertGate(t *testing.T) {
+	skipRace(t)
+	txt, err := fragmented1MDoc()
+	if err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	mid := txt.Len() / 2
+	cs := NewChangeSet(txt, ChangeSpec{From: mid, To: mid + 8, Insert: []byte("INVERTED")})
+	const (
+		samples = 5000
+		warmup  = 500
+	)
+	var sink *ChangeSet
+	stats, all := measureStableLatency(samples, warmup, func(int) {
+		sink = cs.Invert(txt)
+	})
+	if sink == nil {
+		t.Fatal("Invert returned nil")
+	}
+	if sink.Len() != cs.NewLen() || sink.NewLen() != cs.Len() {
+		t.Fatalf("inverted lens %d/%d, want %d/%d", sink.Len(), sink.NewLen(), cs.NewLen(), cs.Len())
+	}
+	overhead := measureLatency(1000, 100, func(int) {})
+	t.Logf("fixture: lines=%d len=%d pieces=%d editFrom=%d editTo=%d insertLen=%d",
+		txt.LineCount(), txt.Len(), len(txt.collectPieces()), mid, mid+8, len("INVERTED"))
+	t.Logf("timer overhead: n=%d mean=%v p50=%v p99=%v max=%v",
+		overhead.n, overhead.mean, overhead.p50, overhead.p99, overhead.max)
+	t.Logf("Invert latency: n=%d mean=%v p50=%v p99=%v max=%v (gate p50<%v; rounds p50: %s)",
+		stats.n, stats.mean, stats.p50, stats.p99, stats.max, invertP50Gate, formatRounds(all))
+	requirePerfGatef(t, stats.p50 < invertP50Gate, "Invert P50 = %v, gate < %v", stats.p50, invertP50Gate)
 }

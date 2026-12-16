@@ -232,3 +232,162 @@ func fnv64(data []byte) uint64 {
 	}
 	return h
 }
+
+// FuzzChangeSetDecode feeds arbitrary bytes to all four change unmarshal
+// functions. Decoding must never panic; a successful decode must yield a value
+// that obeys the ChangeSet invariants.
+func FuzzChangeSetDecode(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte{0})
+	f.Add([]byte{1})                             // binary: empty desc
+	f.Add([]byte{1, 2, 1})                       // binary: deletion of 2
+	f.Add([]byte{1, 0, 3, 'h', 'i', 3, 0})       // binary: insert "hi" at 0, keep 3
+	f.Add([]byte{1, 0, 2, 'a', 0, 2, 'b', 3, 0}) // binary: same-position inserts
+	f.Add([]byte{1, 2, 1, 0xff})                 // binary: truncated/malformed
+	f.Add([]byte{1, 0})                          // binary: truncated pair
+	f.Add([]byte("[]"))                          // empty JSON
+	f.Add([]byte("null"))
+	f.Add([]byte("[[0,\"hi\"],3]"))          // insert "hi" at 0, keep 3
+	f.Add([]byte("[2,[1]]"))                 // delete 1, keep 2
+	f.Add([]byte("[[2,\"a\",\"b\"]]"))       // replacement with two lines
+	f.Add([]byte("[[0,\"a\"],[0,\"b\"],3]")) // same-position inserts
+	f.Add([]byte("[[0,\"é€😀\"],0]"))         // multi-byte inserted text
+	f.Add([]byte("[5,-1,0,2]"))              // valid ChangeDesc JSON, invalid ChangeSet
+	f.Add([]byte("[2]"))                     // odd-length ChangeDesc JSON
+	f.Add([]byte("[[5,[]]]"))                // empty inner part
+	f.Add([]byte("[0,\"hi\",3]"))            // malformed: bare string part
+	f.Add([]byte("[2,\"a\"\r\n]"))           // invalid UTF-8/control
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 4<<10 {
+			return
+		}
+		var cs ChangeSet
+		if err := cs.UnmarshalBinary(data); err == nil {
+			propCheckDecodedSet(t, &cs, 0, "fuzz binary")
+		}
+		var csJSON ChangeSet
+		if err := csJSON.UnmarshalJSON(data); err == nil {
+			propCheckDecodedSet(t, &csJSON, 0, "fuzz json")
+		}
+		var cd ChangeDesc
+		if err := cd.UnmarshalBinary(data); err == nil {
+			propCheckDecodedDesc(t, &cd, 0)
+		}
+		var cdJSON ChangeDesc
+		if err := cdJSON.UnmarshalJSON(data); err == nil {
+			propCheckDecodedDesc(t, &cdJSON, 0)
+		}
+	})
+}
+
+// FuzzChangeSetApply turns fuzz bytes into a valid document and random valid
+// edits on rune boundaries, then checks Apply, Invert, Compose, Map and the
+// JSON/binary round trips against the independent byte oracle.
+func FuzzChangeSetApply(f *testing.F) {
+	f.Add([]byte(""))
+	f.Add([]byte("hello"))
+	f.Add([]byte("a\r\nb\rc\n"))
+	f.Add([]byte("héllo €😀\r\nnext"))
+	f.Add([]byte("日本語 é \U0001F680\n"))
+	f.Add([]byte("\xEF\xBB\xBFhéllo €😀\r\n"))
+	f.Add([]byte("0123456789"))
+	f.Add([]byte{0xFF}) // invalid UTF-8 is skipped
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		if len(raw) > 4096 || !utf8.Valid(raw) {
+			return
+		}
+		runFuzzChangeSet(t, raw)
+	})
+}
+
+func runFuzzChangeSet(t testing.TB, raw []byte) {
+	t.Helper()
+	txt, _, err := Load(bytes.NewReader(raw), LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load(%q): %v", raw, err)
+	}
+	want, _ := oracleLoad(raw)
+	if string(txt.Bytes()) != want {
+		t.Fatalf("Load(%q) = %q, want %q", raw, txt.Bytes(), want)
+	}
+	checkInvariants(t, txt)
+	rng := pct(fnv64(raw), 0xC5A9)
+	edits := randomPropEdits(rng, want, 1+rng.IntN(4))
+	cs := NewChangeSet(txt, propSpecs(edits)...)
+	oracle := propSplice([]byte(want), edits)
+	applied := cs.Apply(txt)
+	if !bytes.Equal(applied.Bytes(), oracle) {
+		t.Fatalf("Apply(%q, %+v) = %q, want %q", want, edits, applied.Bytes(), oracle)
+	}
+	if string(txt.Bytes()) != want {
+		t.Fatalf("old snapshot changed to %q", txt.Bytes())
+	}
+	if err := cs.Validate(txt); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	checkInvariants(t, applied)
+	if got := cs.Invert(txt).Apply(applied).Bytes(); !bytes.Equal(got, []byte(want)) {
+		t.Fatalf("Invert round trip = %q, want %q", got, want)
+	}
+
+	// Invalid UTF-8 in an insert is a programmer error (panic).
+	assertPanics(t, "invalid UTF-8 insert", func() {
+		NewChangeSet(txt, ChangeSpec{From: 0, To: 0, Insert: []byte{0xff}})
+	})
+	// CR and CRLF in an insert are normalised.
+	bounds := runeBoundaries(want)
+	crPos := bounds[rng.IntN(len(bounds))]
+	crCS := NewChangeSet(txt, ChangeSpec{From: crPos, To: crPos, Insert: []byte("a\r\nb\rc")})
+	crWant := want[:crPos] + "a\nb\nc" + want[crPos:]
+	if got := crCS.Apply(txt).Bytes(); string(got) != crWant {
+		t.Fatalf("CR insert at %d = %q, want %q", crPos, got, crWant)
+	}
+	// Same-position inserts concatenate in spec order.
+	sp := bounds[rng.IntN(len(bounds))]
+	samePos := NewChangeSet(txt,
+		ChangeSpec{From: sp, To: sp, Insert: []byte("X")},
+		ChangeSpec{From: sp, To: sp, Insert: []byte("Y")},
+	)
+	if got := samePos.Apply(txt).Bytes(); string(got) != want[:sp]+"XY"+want[sp:] {
+		t.Fatalf("same-position inserts at %d = %q, want %q", sp, got, want[:sp]+"XY"+want[sp:])
+	}
+
+	// Compose and Map convergence on the generated sets.
+	base := applied.Bytes()
+	edits2 := randomPropEdits(rng, string(base), 1+rng.IntN(3))
+	cs2 := NewChangeSet(applied, propSpecs(edits2)...)
+	both := propSplice(base, edits2)
+	if got := cs.Compose(cs2).Apply(txt).Bytes(); !bytes.Equal(got, both) {
+		t.Fatalf("Compose = %q, want %q", got, both)
+	}
+	other := NewChangeSet(txt, propSpecs(randomPropEdits(rng, want, 1+rng.IntN(3)))...)
+	ab := cs.Compose(other.Map(cs.Desc(), false)).Apply(txt).Bytes()
+	ba := other.Compose(cs.Map(other.Desc(), true)).Apply(txt).Bytes()
+	if !bytes.Equal(ab, ba) {
+		t.Fatalf("Map convergence failed: %q vs %q", ab, ba)
+	}
+
+	// Binary and JSON round trips preserve the applied document.
+	binData, err := cs.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	var binBack ChangeSet
+	if err := binBack.UnmarshalBinary(binData); err != nil {
+		t.Fatalf("UnmarshalBinary: %v", err)
+	}
+	if !bytes.Equal(binBack.Apply(txt).Bytes(), applied.Bytes()) {
+		t.Fatalf("binary round trip apply = %q, want %q", binBack.Apply(txt).Bytes(), applied.Bytes())
+	}
+	jsonData, err := cs.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	var jsonBack ChangeSet
+	if err := jsonBack.UnmarshalJSON(jsonData); err != nil {
+		t.Fatalf("UnmarshalJSON: %v", err)
+	}
+	if !bytes.Equal(jsonBack.Apply(txt).Bytes(), applied.Bytes()) {
+		t.Fatalf("JSON round trip apply = %q, want %q", jsonBack.Apply(txt).Bytes(), applied.Bytes())
+	}
+}
