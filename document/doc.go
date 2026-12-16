@@ -10,8 +10,9 @@
 //     Text is published, and carry per-child summaries of bytes, line feeds,
 //     UTF-16 code units and Unicode scalar values. Splits and concatenations
 //     share untouched subtrees; old snapshots stay valid forever.
-//   - Layer 3 (changes): ChangeDesc and ChangeSet (Phase 1b, CodeMirror 6
-//     semantics over UTF-8 byte offsets).
+//   - Layer 3 (changes): ChangeDesc and ChangeSet (CodeMirror 6 semantics over
+//     UTF-8 byte offsets), RangeSet, Selection, Transaction and the Model
+//     snapshot holder.
 //
 // Text is an immutable snapshot. Every read operation is lock-free and safe to
 // call concurrently with writers: a snapshot holds its own slice headers cut

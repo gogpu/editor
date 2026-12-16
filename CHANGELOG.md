@@ -23,4 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MapPos`/`MapPosMode` with `MapMode`, `TouchesRange`, `InvertedDesc`/`Invert`, `ComposeDesc`/`Compose`,
   `MapDesc`/`Map`, `Gaps`, `ChangedRanges`, `Changes`, `Apply`, `Validate` with sentinel errors, and validating
   binary and JSON serialisation.
+- `document/` package, Phase 1c of the document model: `RangeSet` (CodeMirror 6 semantics over UTF-8 byte
+  offsets: chunks, layers, `Update` with an inclusive filter, `Map`, `Between`, `Cursor`), `Selection` and
+  `SelectionRange`, `Transaction`, the `Model` holder (validating `Apply`, subscriber notifications, compaction),
+  and binary + JSON serialisation of selections and transactions.
 - Initial project structure.
