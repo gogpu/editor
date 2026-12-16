@@ -598,3 +598,40 @@ func TestRangeSetUpdateOverlappingAddKeepsChunk(t *testing.T) {
 	}
 	rsEqualStrings(t, "Between(0,10)", rsBetweenNames(got, 0, 10), []string{"add:0-10", "a:5-7", "b:8-9"})
 }
+
+func TestRangeSetLargePositions(t *testing.T) {
+	// Positions up to MaxInt32 are legal (2 GiB limit); heap order and builder
+	// comparisons must neither drop high ranges nor overflow 32-bit ints.
+	base := math.MaxInt32 - 100
+	hi1 := fmt.Sprintf("hi:%d-%d", base, base+5)
+	hi2 := fmt.Sprintf("hi2:%d-%d", base+6, base+10)
+	hi3 := fmt.Sprintf("new:%d-%d", base+20, base+25)
+	rs := NewRangeSet([]Range[rsValue]{
+		rsRange(base, base+5, "hi"),
+		rsRange(base+6, base+10, "hi2"),
+	}, false)
+	if rs.Size() != 2 {
+		t.Fatalf("Size = %d, want 2", rs.Size())
+	}
+	rsEqualStrings(t, "Cursor(base)", rsCursorNames(rs.Cursor(base)), []string{hi1, hi2})
+	withAdd := rs.Update(RangeUpdate[rsValue]{
+		Add: []Range[rsValue]{rsRange(base+20, base+25, "new")},
+	})
+	if withAdd.Size() != 3 {
+		t.Fatalf("Size after add = %d, want 3", withAdd.Size())
+	}
+	rsEqualStrings(t, "Between(base, base+30)", rsBetweenNames(withAdd, base, base+30), []string{hi1, hi2, hi3})
+
+	over := NewRangeSet([]Range[rsValue]{
+		rsRange(0, 5, "a"),
+		rsRange(2, 3, "b"),
+		rsRange(1_500_000_000, 1_500_000_005, "high"),
+	}, true)
+	if over.Size() != 3 {
+		t.Fatalf("multi-layer Size = %d, want 3", over.Size())
+	}
+	rsEqualStrings(t, "multi-layer Cursor", rsCursorNames(over.Cursor(0)),
+		[]string{"a:0-5", "b:2-3", "high:1500000000-1500000005"})
+	rsEqualStrings(t, "Cursor(1.5e9)", rsCursorNames(over.Cursor(1_500_000_000)),
+		[]string{"high:1500000000-1500000005"})
+}

@@ -11,9 +11,14 @@ import (
 // (codemirror/state src/rangeset.ts:97, commit 821d9b7).
 const rangeChunkSize = 250
 
-// rangeFar is the large sentinel CM6 uses for unbounded position and side
-// comparisons (codemirror/state src/rangeset.ts:99, commit 821d9b7).
-const rangeFar = 1_000_000_000
+// rangeSideMin and rangeSideMax are the side bounds of an unbounded findIndex
+// search (the Go spelling of CM6's -Far / Far). Sides are compared in int64 so
+// every user-supplied side compares correctly without a finite sentinel
+// (codemirror/state src/rangeset.ts:99, commit 821d9b7).
+const (
+	rangeSideMin int64 = math.MinInt64
+	rangeSideMax int64 = math.MaxInt64
+)
 
 // RangeValue is the constraint for values stored in a RangeSet. A value
 // carries its ordering sides, whether it is a point range and how an empty
@@ -70,8 +75,9 @@ func (c *rangeChunk[T]) length() int {
 // findIndex returns the first index at or after startAt whose position (from
 // when end is false, to when end is true) is past pos, breaking ties by the
 // range's endSide or startSide against side (codemirror/state
-// src/rangeset.ts:116-126, commit 821d9b7).
-func (c *rangeChunk[T]) findIndex(pos, side int, end bool, startAt int) int {
+// src/rangeset.ts:116-126, commit 821d9b7). The side bound is int64 so
+// unbounded searches need no finite sentinel and any int side is comparable.
+func (c *rangeChunk[T]) findIndex(pos int, side int64, end bool, startAt int) int {
 	arr := c.from
 	if end {
 		arr = c.to
@@ -86,9 +92,9 @@ func (c *rangeChunk[T]) findIndex(pos, side int, end bool, startAt int) int {
 		if diff == 0 {
 			spec := c.value[mid].RangeSpec()
 			if end {
-				diff = cmpInt(spec.EndSide, side)
+				diff = cmpInt64(int64(spec.EndSide), side)
 			} else {
-				diff = cmpInt(spec.StartSide, side)
+				diff = cmpInt64(int64(spec.StartSide), side)
 			}
 		}
 		if mid == lo {
@@ -105,13 +111,25 @@ func (c *rangeChunk[T]) findIndex(pos, side int, end bool, startAt int) int {
 	}
 }
 
+// cmpInt64 compares two int64 values.
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // between yields the ranges whose interval intersects [from, to] (relative to
 // the chunk, offset is added to absolute positions). It returns false when
 // yield stopped iteration (codemirror/state src/rangeset.ts:128-131, commit
 // 821d9b7).
 func (c *rangeChunk[T]) between(offset, from, to int, yield func(Range[T]) bool) bool {
-	i := c.findIndex(from, -rangeFar, true, 0)
-	e := c.findIndex(to, rangeFar, false, i)
+	i := c.findIndex(from, rangeSideMin, true, 0)
+	e := c.findIndex(to, rangeSideMax, false, i)
 	for ; i < e; i++ {
 		r := Range[T]{From: c.from[i] + offset, To: c.to[i] + offset, Value: c.value[i]}
 		if !yield(r) {
@@ -165,10 +183,20 @@ func mapChunkRange(curFrom, curTo int, spec RangeSpec, changes *ChangeDesc) (new
 	if !ok {
 		return 0, 0, false
 	}
-	if rangeCmp(newTo-newFrom, spec.EndSide-spec.StartSide) < 0 {
+	if rangeCollapsed(newFrom, newTo, spec) {
 		return 0, 0, false
 	}
 	return newFrom, newTo, true
+}
+
+// rangeCollapsed reports whether (newTo-newFrom || endSide-startSide) is
+// negative without subtracting possibly large sides
+// (codemirror/state src/rangeset.ts:150, commit 821d9b7).
+func rangeCollapsed(newFrom, newTo int, spec RangeSpec) bool {
+	if newFrom != newTo {
+		return newTo < newFrom
+	}
+	return spec.EndSide < spec.StartSide
 }
 
 // mapEmptyChunkRange maps an empty range, which uses its MapMode and, when
@@ -292,15 +320,6 @@ func cmpInt(a, b int) int {
 	}
 }
 
-// rangeCmp returns a when it is non-zero, otherwise b, mirroring CM6's
-// `newTo - newFrom || endSide - startSide`.
-func rangeCmp(a, b int) int {
-	if a != 0 {
-		return a
-	}
-	return b
-}
-
 // RangeSetBuilder builds a range set from ranges added in sorted order
 // without allocating intermediate slices. The zero value is ready to use;
 // after Finish the builder must not be reused.
@@ -321,6 +340,34 @@ type RangeSetBuilder[T RangeValue[T]] struct {
 	nextLayer   *RangeSetBuilder[T]
 	initialized bool
 	finished    bool
+}
+
+// rangeEndDiff compares a new range's (from, startSide) against the end of the
+// previously added range: positive when the new range starts after it, zero
+// when touching, negative when overlapping. It reports positive when there is
+// no previous range (codemirror/state src/rangeset.ts:492-495, commit 821d9b7).
+func (b *RangeSetBuilder[T]) rangeEndDiff(from int, spec RangeSpec) int {
+	if !b.hasLast {
+		return 1
+	}
+	diff := cmpInt(from, b.lastTo)
+	if diff == 0 {
+		diff = cmpInt(spec.StartSide, b.lastSpec.EndSide)
+	}
+	return diff
+}
+
+// rangeStartDiff compares a new range's (from, startSide) against the start of
+// the previously added range: negative only when misordered.
+func (b *RangeSetBuilder[T]) rangeStartDiff(from int, spec RangeSpec) int {
+	if !b.hasLast {
+		return 1
+	}
+	diff := cmpInt(from, b.lastFrom)
+	if diff == 0 {
+		diff = cmpInt(spec.StartSide, b.lastSpec.StartSide)
+	}
+	return diff
 }
 
 // Add adds a range. Ranges must be added in sorted order by (from,
@@ -347,8 +394,6 @@ func (b *RangeSetBuilder[T]) ensureInit() {
 	}
 	b.initialized = true
 	b.chunkStart = -1
-	b.lastFrom = -rangeFar
-	b.lastTo = -rangeFar
 	b.maxPoint = -1
 	b.setMaxPoint = -1
 }
@@ -359,12 +404,9 @@ func (b *RangeSetBuilder[T]) ensureInit() {
 func (b *RangeSetBuilder[T]) addInner(from, to int, value T) bool {
 	checkRangeBounds(from, to)
 	spec := value.RangeSpec()
-	if b.orderViolation(from, spec) {
+	diff := b.rangeEndDiff(from, spec)
+	if diff <= 0 && b.rangeStartDiff(from, spec) < 0 {
 		panic("document: ranges must be added sorted by from position and startSide")
-	}
-	diff := from - b.lastTo
-	if diff == 0 && b.hasLast {
-		diff = cmpInt(spec.StartSide, b.lastSpec.EndSide)
 	}
 	if diff < 0 {
 		return false
@@ -389,37 +431,17 @@ func (b *RangeSetBuilder[T]) addInner(from, to int, value T) bool {
 	return true
 }
 
-// orderViolation reports whether a range added at (from, startSide) is
-// misordered relative to the previously added range, matching CM6's
-// `(from - lastTo || startSide - last.endSide) <= 0 && (from - lastFrom ||
-// startSide - last.startSide) < 0` (codemirror/state src/rangeset.ts:492-494,
-// commit 821d9b7).
-func (b *RangeSetBuilder[T]) orderViolation(from int, spec RangeSpec) bool {
-	if b.hasLast {
-		diff := from - b.lastTo
-		if diff == 0 {
-			diff = cmpInt(spec.StartSide, b.lastSpec.EndSide)
-		}
-		if diff > 0 {
-			return false
-		}
-	}
-	fromDiff := from - b.lastFrom
-	if fromDiff == 0 && b.hasLast {
-		fromDiff = cmpInt(spec.StartSide, b.lastSpec.StartSide)
-	}
-	return fromDiff < 0
-}
-
 // addChunk appends an existing chunk when it fits, reporting false otherwise
 // (codemirror/state src/rangeset.ts:509-520, commit 821d9b7).
 func (b *RangeSetBuilder[T]) addChunk(from int, chunk *rangeChunk[T]) bool {
-	diff := from - b.lastTo
-	if diff == 0 && b.hasLast {
-		diff = cmpInt(chunk.value[0].RangeSpec().StartSide, b.lastSpec.EndSide)
-	}
-	if diff < 0 {
-		return false
+	if b.hasLast {
+		diff := cmpInt(from, b.lastTo)
+		if diff == 0 {
+			diff = cmpInt(chunk.value[0].RangeSpec().StartSide, b.lastSpec.EndSide)
+		}
+		if diff < 0 {
+			return false
+		}
 	}
 	if len(b.from) > 0 {
 		b.finishChunk(true)
@@ -577,7 +599,7 @@ type updateState[T RangeValue[T]] struct {
 func (st *updateState[T]) run() {
 	st.builder.ensureInit()
 	st.cur = layerCursor[T]{layer: st.rs}
-	st.cur.moveTo(0, -rangeFar)
+	st.cur.moveTo(0, rangeSideMin)
 	for st.cur.hasValue || st.i < len(st.add) {
 		st.step()
 	}
@@ -782,14 +804,14 @@ func (c *layerCursor[T]) endSide() int {
 
 // goto positions the cursor on the first range ending at or after pos
 // (codemirror/state src/rangeset.ts:567-571, commit 821d9b7).
-func (c *layerCursor[T]) moveTo(pos, side int) {
+func (c *layerCursor[T]) moveTo(pos int, side int64) {
 	c.chunkIndex, c.rangeIndex = 0, 0
 	c.gotoInner(pos, side, false)
 }
 
 // gotoInner seeks within the layer and advances to the next range
 // (codemirror/state src/rangeset.ts:573-587, commit 821d9b7).
-func (c *layerCursor[T]) gotoInner(pos, side int, forward bool) {
+func (c *layerCursor[T]) gotoInner(pos int, side int64, forward bool) {
 	for c.chunkIndex < len(c.layer.chunks) {
 		if c.layer.chunkEnd(c.chunkIndex) >= pos {
 			break
@@ -799,7 +821,11 @@ func (c *layerCursor[T]) gotoInner(pos, side int, forward bool) {
 	}
 	if c.chunkIndex < len(c.layer.chunks) {
 		chunk := c.layer.chunks[c.chunkIndex]
-		rangeIndex := chunk.findIndex(pos-c.layer.chunkPos[c.chunkIndex], side, true, 0)
+		rel := 0
+		if pos > c.layer.chunkPos[c.chunkIndex] {
+			rel = pos - c.layer.chunkPos[c.chunkIndex]
+		}
+		rangeIndex := chunk.findIndex(rel, side, true, 0)
 		if !forward || c.rangeIndex < rangeIndex {
 			c.setRangeIndex(rangeIndex)
 		}
@@ -811,7 +837,7 @@ func (c *layerCursor[T]) gotoInner(pos, side int, forward bool) {
 // (codemirror/state src/rangeset.ts:594-610, commit 821d9b7).
 func (c *layerCursor[T]) next() {
 	if c.chunkIndex >= len(c.layer.chunks) {
-		c.from, c.to = rangeFar, rangeFar
+		c.from, c.to = 0, 0
 		var zero T
 		c.value = zero
 		c.hasValue = false
@@ -848,8 +874,18 @@ func (c *layerCursor[T]) nextChunk() {
 
 // compare orders two layer cursors by position, side, rank, end and end side
 // (codemirror/state src/rangeset.ts:631-634, commit 821d9b7). Rank is always 0
-// for a single-set cursor.
+// for a single-set cursor. An exhausted cursor compares greater than every live
+// cursor, so a live range at any legal position (up to MaxInt32) still wins the
+// heap (CM6 relies on its 1e9 Far, which is below our 2 GiB limit).
 func (c *layerCursor[T]) compare(other *layerCursor[T]) int {
+	switch {
+	case !c.hasValue && !other.hasValue:
+		return 0
+	case !c.hasValue:
+		return 1
+	case !other.hasValue:
+		return -1
+	}
 	if d := cmpInt(c.from, other.from); d != 0 {
 		return d
 	}
@@ -879,7 +915,7 @@ type RangeCursor[T RangeValue[T]] struct {
 // first range (codemirror/state src/rangeset.ts:662-667, commit 821d9b7).
 func (c *RangeCursor[T]) reset(pos int) {
 	for i := range c.heap {
-		c.heap[i].moveTo(pos, -rangeFar)
+		c.heap[i].moveTo(pos, rangeSideMin)
 	}
 	for i := len(c.heap) >> 1; i >= 0 && len(c.heap) > 0; i-- {
 		heapBubble(c.heap, i)
@@ -894,7 +930,7 @@ func (c *RangeCursor[T]) reset(pos int) {
 // 821d9b7).
 func (c *RangeCursor[T]) heapNext() {
 	if len(c.heap) == 0 {
-		c.from, c.to = rangeFar, rangeFar
+		c.from, c.to = 0, 0
 		var zero T
 		c.value = zero
 		c.hasValue = false
