@@ -18,4 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   64 KiB chunks and a persistent B-tree (bulk build, split, concat with seam repair, single-leaf fast path,
   multi-change edit, biased seek), `Load`/`NewText`/`Save` with the EOL/BOM rules and boundary hold-back,
   UTF-8/UTF-16/UTF-32 positions, `Compact` with node and byte compaction, and a per-chunk line-start index.
+- `document/` package, Phase 1b of the document model: `ChangeDesc` and `ChangeSet` with CodeMirror 6 semantics
+  over UTF-8 byte offsets — `NewChangeSet` (unsorted or overlapping specs, copied EOL-normalised inserts),
+  `MapPos`/`MapPosMode` with `MapMode`, `TouchesRange`, `InvertedDesc`/`Invert`, `ComposeDesc`/`Compose`,
+  `MapDesc`/`Map`, `Gaps`, `ChangedRanges`, `Changes`, `Apply`, `Validate` with sentinel errors, and validating
+  binary and JSON serialisation.
 - Initial project structure.
