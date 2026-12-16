@@ -279,8 +279,6 @@ func TestNewChangeSetPanics(t *testing.T) {
 		{"invalid utf8 insert", func() { NewChangeSet(doc, ChangeSpec{From: 0, To: 0, Insert: bad[0]}) }},
 		{"truncated utf8 insert", func() { NewChangeSet(doc, ChangeSpec{From: 0, To: 0, Insert: bad[1]}) }},
 		{"invalid continuation insert", func() { NewChangeSet(doc, ChangeSpec{From: 0, To: 0, Insert: bad[2]}) }},
-		{"section length overflow", func() { addSection(nil, math.MaxInt32+1, -1, false) }},
-		{"section insert overflow", func() { addSection(nil, 0, math.MaxInt32+1, false) }},
 		{"merge overflow", func() {
 			addSection([]int32{math.MaxInt32, -1}, 1, -1, false)
 		}},
@@ -291,6 +289,13 @@ func TestNewChangeSetPanics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertPanics(t, tc.name, tc.fn)
 		})
+	}
+	if strconv.IntSize == 64 {
+		// Values above MaxInt32 do not fit in int on 32-bit platforms.
+		one := 1
+		over := math.MaxInt32 + one
+		assertPanics(t, "section length overflow", func() { addSection(nil, over, -1, false) })
+		assertPanics(t, "section insert overflow", func() { addSection(nil, 0, over, false) })
 	}
 }
 
