@@ -373,7 +373,7 @@ func (cd *ChangeDesc) MapPos(pos, assoc int) int {
 // false when, by mode, the position's context was deleted. It panics when pos
 // is outside [0, Len()].
 func (cd *ChangeDesc) MapPosMode(pos, assoc int, mode MapMode) (int, bool) {
-	if pos < 0 || pos > cd.Len() {
+	if pos < 0 {
 		panic("document: position out of range")
 	}
 	secs := cd.sections
@@ -396,6 +396,9 @@ func (cd *ChangeDesc) MapPosMode(pos, assoc int, mode MapMode) (int, bool) {
 			posB += ins
 		}
 		posA = endA
+	}
+	if pos > posA {
+		panic("document: position out of range")
 	}
 	return posB, true
 }
@@ -1006,6 +1009,9 @@ func (cs *ChangeSet) Invert(doc *Text) *ChangeSet {
 	secs := cs.desc.sections
 	out := make([]int32, len(secs))
 	var inserted [][]byte
+	if n := invertInsertedLen(secs); n > 0 {
+		inserted = make([][]byte, n)
+	}
 	pos := 0
 	for i := 0; i < len(secs); i += 2 {
 		ln, ins := secs[i], secs[i+1]
@@ -1014,7 +1020,7 @@ func (cs *ChangeSet) Invert(doc *Text) *ChangeSet {
 		} else {
 			out[i], out[i+1] = ins, ln
 			if ln > 0 {
-				inserted = setInserted(inserted, i>>1, doc.Slice(pos, pos+int(ln)))
+				inserted[i>>1] = doc.Slice(pos, pos+int(ln))
 			}
 		}
 		pos += int(ln)
@@ -1023,17 +1029,16 @@ func (cs *ChangeSet) Invert(doc *Text) *ChangeSet {
 	return &ChangeSet{desc: ChangeDesc{sections: out}, inserted: inserted}
 }
 
-// setInserted stores text for pair index in inserted, growing it once to that
-// index. Entries before the first changed pair stay nil and the slice never
-// extends past the last changed pair.
-func setInserted(inserted [][]byte, pair int, text []byte) [][]byte {
-	if pair >= len(inserted) {
-		grown := make([][]byte, pair+1)
-		copy(grown, inserted)
-		inserted = grown
+// invertInsertedLen returns the inserted array length an inverted change set
+// needs: one past the last changed pair that held deleted text. Earlier pairs
+// stay nil and the array is never padded past the last such pair.
+func invertInsertedLen(secs []int32) int {
+	for i := len(secs) - 2; i >= 0; i -= 2 {
+		if secs[i+1] >= 0 && secs[i] > 0 {
+			return (i >> 1) + 1
+		}
 	}
-	inserted[pair] = text
-	return inserted
+	return 0
 }
 
 // Compose combines two subsequent change sets. other must start in the

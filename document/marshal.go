@@ -45,7 +45,7 @@ func appendSectionBinary(out []byte, ln, ins int32) ([]byte, error) {
 // MarshalBinary serializes the change description to the versioned binary
 // format: byte 0 is the format version 1, followed by uvarint(len),
 // uvarint(ins+1) for every section pair. An empty description is [0x01].
-func (cd *ChangeDesc) MarshalBinary() ([]byte, error) {
+func (cd ChangeDesc) MarshalBinary() ([]byte, error) {
 	secs := cd.sections
 	out := make([]byte, 0, 1+len(secs)*2)
 	out = append(out, binaryFormatVersion)
@@ -63,7 +63,7 @@ func (cd *ChangeDesc) MarshalBinary() ([]byte, error) {
 // byte 0 is the format version 1, followed for every section pair by
 // uvarint(len), uvarint(ins+1) and, when ins > 0, the ins raw bytes of
 // inserted text.
-func (cs *ChangeSet) MarshalBinary() ([]byte, error) {
+func (cs ChangeSet) MarshalBinary() ([]byte, error) {
 	secs := cs.desc.sections
 	out := make([]byte, 0, 1+len(secs)*2)
 	out = append(out, binaryFormatVersion)
@@ -114,6 +114,9 @@ func decodeSectionPair(data []byte, off int) (ln, ins int32, next int, err error
 	insV, ok := narrow32(int64(insRaw) - 1)
 	if !ok {
 		return 0, 0, 0, fmt.Errorf("document: section replacement %d out of range", insRaw)
+	}
+	if lnV == 0 && insV < 0 {
+		return 0, 0, 0, fmt.Errorf("document: zero-length unchanged section")
 	}
 	return lnV, insV, off, nil
 }
@@ -235,7 +238,7 @@ func takeInsertedBytes(data []byte, off *int, n int) ([]byte, error) {
 // MarshalJSON encodes the change description as a flat JSON array of integers
 // [len, ins, len, ins, ...] (CM6 toJSON, codemirror/state src/change.ts:167,
 // commit 821d9b7). An empty description encodes as [].
-func (cd *ChangeDesc) MarshalJSON() ([]byte, error) {
+func (cd ChangeDesc) MarshalJSON() ([]byte, error) {
 	secs := cd.sections
 	out := make([]byte, 0, 2+len(secs)*4)
 	out = append(out, '[')
@@ -278,6 +281,9 @@ func (cd *ChangeDesc) UnmarshalJSON(data []byte) error {
 		ins, err := jsonInt32(parts[i+1], -1, "section replacement")
 		if err != nil {
 			return err
+		}
+		if ln == 0 && ins < 0 {
+			return fmt.Errorf("document: zero-length unchanged section")
 		}
 		if err := addSectionTotals(&oldLen, &newLen, ln, ins); err != nil {
 			return err
@@ -330,7 +336,7 @@ func jsonInt32(raw []byte, minVal int64, what string) (int32, error) {
 // (codemirror/state src/change.ts:299-308, commit 821d9b7): a bare integer len
 // for an unchanged section, [len] for a deletion, and [len, line, ...] with the
 // inserted text split on '\n' for a replacement.
-func (cs *ChangeSet) MarshalJSON() ([]byte, error) {
+func (cs ChangeSet) MarshalJSON() ([]byte, error) {
 	secs := cs.desc.sections
 	out := make([]byte, 0, 2+len(secs)*4)
 	out = append(out, '[')
@@ -339,7 +345,7 @@ func (cs *ChangeSet) MarshalJSON() ([]byte, error) {
 			out = append(out, ',')
 		}
 		var err error
-		out, err = appendChangeSetJSONPart(out, secs[i], secs[i+1], cs, i>>1)
+		out, err = appendChangeSetJSONPart(out, secs[i], secs[i+1], cs.inserted, i>>1)
 		if err != nil {
 			return nil, err
 		}
@@ -349,7 +355,7 @@ func (cs *ChangeSet) MarshalJSON() ([]byte, error) {
 }
 
 // appendChangeSetJSONPart appends one section pair to the JSON output.
-func appendChangeSetJSONPart(out []byte, ln, ins int32, cs *ChangeSet, pair int) ([]byte, error) {
+func appendChangeSetJSONPart(out []byte, ln, ins int32, inserted [][]byte, pair int) ([]byte, error) {
 	if ins < 0 {
 		return strconv.AppendInt(out, int64(ln), 10), nil
 	}
@@ -358,7 +364,7 @@ func appendChangeSetJSONPart(out []byte, ln, ins int32, cs *ChangeSet, pair int)
 	if ins == 0 {
 		return append(out, ']'), nil
 	}
-	text := insertedAt(cs.inserted, pair)
+	text := insertedAt(inserted, pair)
 	if len(text) != int(ins) {
 		return nil, fmt.Errorf("document: inserted text length %d does not match section length %d: %w",
 			len(text), int(ins), ErrInvalidText)
@@ -451,6 +457,9 @@ func (b *setJSONBuilder) processPart(part []byte) error {
 
 // appendPair validates the cumulative lengths and appends one section pair.
 func (b *setJSONBuilder) appendPair(ln, ins int32, text []byte) error {
+	if ln == 0 && ins < 0 {
+		return fmt.Errorf("document: zero-length unchanged section")
+	}
 	if err := addSectionTotals(&b.oldLen, &b.newLen, ln, ins); err != nil {
 		return err
 	}

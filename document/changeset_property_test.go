@@ -900,10 +900,12 @@ func propCheckDecodedSetApply(t testing.TB, cs *ChangeSet, it int, label string)
 		t.Fatalf("iter %d %s: decoded set failed Validate: %v", it, label, err)
 	}
 	applied := cs.Apply(doc)
-	restored := cs.Invert(doc).Apply(applied)
+	inv := cs.Invert(doc)
+	restored := inv.Apply(applied)
 	if !bytes.Equal(restored.Bytes(), doc.Bytes()) {
 		t.Fatalf("iter %d %s: invert round trip failed", it, label)
 	}
+	propCheckDecodedSetAlgebra(t, cs, inv, doc, it, label)
 	step := 1
 	if cs.Len() > 32 {
 		step = cs.Len() / 32
@@ -917,6 +919,38 @@ func propCheckDecodedSetApply(t testing.TB, cs *ChangeSet, it int, label string)
 				}
 			}
 		}
+	}
+}
+
+// propCheckDecodedSetAlgebra exercises equal-length Map/Compose/MapDesc/
+// ComposeDesc over decoded inputs: they must not panic and must obey the
+// length and map-convergence guarantees.
+func propCheckDecodedSetAlgebra(t testing.TB, cs, inv *ChangeSet, doc *Text, it int, label string) {
+	t.Helper()
+	other := NewChangeSet(doc, ChangeSpec{From: 0, To: 0, Insert: []byte("z")})
+	mappedAfter := cs.Map(other.Desc(), false)
+	if mappedAfter.Len() != other.NewLen() {
+		t.Fatalf("iter %d %s: Map len = %d, want %d", it, label, mappedAfter.Len(), other.NewLen())
+	}
+	_ = mappedAfter.Apply(other.Apply(doc))
+	mappedBefore := cs.Map(other.Desc(), true)
+	if mappedBefore.Len() != other.NewLen() {
+		t.Fatalf("iter %d %s: Map(before) len = %d, want %d", it, label, mappedBefore.Len(), other.NewLen())
+	}
+	if md := cs.MapDesc(other.Desc(), false); md.Len() != other.NewLen() {
+		t.Fatalf("iter %d %s: MapDesc len = %d, want %d", it, label, md.Len(), other.NewLen())
+	}
+	if cd := cs.ComposeDesc(inv.Desc()); cd.Len() != doc.Len() || cd.NewLen() != doc.Len() {
+		t.Fatalf("iter %d %s: ComposeDesc(invert) lens %d/%d", it, label, cd.Len(), cd.NewLen())
+	}
+	comp := cs.Compose(inv)
+	if got := comp.Apply(doc).Bytes(); !bytes.Equal(got, doc.Bytes()) {
+		t.Fatalf("iter %d %s: Compose(invert) = %q, want %q", it, label, got, doc.Bytes())
+	}
+	left := cs.Compose(other.Map(cs.Desc(), false)).Apply(doc)
+	right := other.Compose(cs.Map(other.Desc(), true)).Apply(doc)
+	if !bytes.Equal(left.Bytes(), right.Bytes()) {
+		t.Fatalf("iter %d %s: map convergence %q vs %q", it, label, left.Bytes(), right.Bytes())
 	}
 }
 

@@ -2,7 +2,9 @@ package document
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -310,6 +312,129 @@ func TestNewChangeSetCopiesInsert(t *testing.T) {
 	equalBytes(t, cs.Apply(text).Bytes(), "aX\nYb")
 	if cs.NewLen() != 1+3+1 {
 		t.Fatalf("NewLen() = %d, want 5", cs.NewLen())
+	}
+}
+
+func TestInvertManyChangedPairs(t *testing.T) {
+	const pairs = 1000
+	raw := bytes.Repeat([]byte("abcd"), pairs)
+	doc := NewText(raw)
+	specs := make([]ChangeSpec, pairs)
+	for i := range specs {
+		off := i * 4
+		specs[i] = ChangeSpec{From: off + 1, To: off + 3, Insert: []byte("Z")}
+	}
+	cs := NewChangeSet(doc, specs...)
+	edited := cs.Apply(doc)
+	inv := cs.Invert(doc)
+	if inv.Len() != cs.NewLen() || inv.NewLen() != cs.Len() {
+		t.Fatalf("inverted lens %d/%d, want %d/%d", inv.Len(), inv.NewLen(), cs.NewLen(), cs.Len())
+	}
+	equalBytes(t, inv.Apply(edited).Bytes(), string(raw))
+	if raceEnabled {
+		return
+	}
+	var sink *ChangeSet
+	allocs := testing.AllocsPerRun(3, func() { sink = cs.Invert(doc) })
+	if sink == nil {
+		t.Fatal("Invert returned nil")
+	}
+	// Linear in the changed pairs: one Slice copy per pair plus the sections,
+	// inserted and ChangeSet allocations. Per-pair slice regrowth doubles it.
+	if allocs > pairs+16 {
+		t.Fatalf("Invert allocs/op = %.1f, want <= %d", allocs, pairs+16)
+	}
+}
+
+func TestMarshalValueAndPointer(t *testing.T) {
+	var (
+		_ encoding.BinaryMarshaler = ChangeDesc{}
+		_ encoding.BinaryMarshaler = ChangeSet{}
+		_ json.Marshaler           = ChangeDesc{}
+		_ json.Marshaler           = ChangeSet{}
+	)
+	doc := NewText([]byte("0123456789"))
+	cs := NewChangeSet(doc, ChangeSpec{From: 2, To: 4, Insert: []byte("X\nY")})
+	ptrJSON, err := json.Marshal(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valJSON, err := json.Marshal(*cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equalBytes(t, valJSON, string(ptrJSON))
+	ptrBin, err := cs.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valBin, err := encoding.BinaryMarshaler(*cs).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	equalBytes(t, valBin, string(ptrBin))
+
+	desc := cs.Desc()
+	ptrDescJSON, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valDescJSON, err := json.Marshal(*desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equalBytes(t, valDescJSON, string(ptrDescJSON))
+	ptrDescBin, err := desc.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valDescBin, err := encoding.BinaryMarshaler(*desc).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	equalBytes(t, valDescBin, string(ptrDescBin))
+}
+
+func TestDecodedSetOperations(t *testing.T) {
+	doc := NewText([]byte("01234"))
+	// Flat ChangeDesc JSON with adjacent unchanged sections is accepted.
+	var flat ChangeDesc
+	if err := flat.UnmarshalJSON([]byte("[1,-1,1,-1,3,-1]")); err != nil {
+		t.Fatalf("flat desc: %v", err)
+	}
+	if flat.Len() != 5 || flat.NewLen() != 5 {
+		t.Fatalf("flat desc lens %d/%d, want 5/5", flat.Len(), flat.NewLen())
+	}
+	// ChangeSet JSON with adjacent unchanged numbers, a zero-length insertion
+	// and a deletion.
+	var a, b ChangeSet
+	if err := a.UnmarshalJSON([]byte("[1,1,3]")); err != nil {
+		t.Fatalf("set a: %v", err)
+	}
+	if err := b.UnmarshalJSON([]byte(`[[0,"Z"],2,[1],2]`)); err != nil {
+		t.Fatalf("set b: %v", err)
+	}
+	if a.Len() != 5 || b.Len() != 5 {
+		t.Fatalf("lens a=%d b=%d, want 5/5", a.Len(), b.Len())
+	}
+	if err := a.Validate(doc); err != nil {
+		t.Fatalf("a.Validate: %v", err)
+	}
+	if err := b.Validate(doc); err != nil {
+		t.Fatalf("b.Validate: %v", err)
+	}
+	// Map and Compose over equal-length decoded inputs must not panic.
+	mapped := b.Map(a.Desc(), false)
+	equalBytes(t, mapped.Apply(a.Apply(doc)).Bytes(), "Z0134")
+	mappedBefore := b.Map(a.Desc(), true)
+	equalBytes(t, mappedBefore.Apply(a.Apply(doc)).Bytes(), "Z0134")
+	if got := flat.MapDesc(b.Desc(), false); got.Len() != b.NewLen() || got.NewLen() != 5 {
+		t.Fatalf("flat.MapDesc lens %d/%d, want %d/5", got.Len(), got.NewLen(), b.NewLen())
+	}
+	composed := a.Compose(&b)
+	equalBytes(t, composed.Apply(doc).Bytes(), "Z0134")
+	if got := a.Desc().ComposeDesc(b.Desc()); got.Len() != 5 || got.NewLen() != b.NewLen() {
+		t.Fatalf("ComposeDesc lens %d/%d, want 5/%d", got.Len(), got.NewLen(), b.NewLen())
 	}
 }
 
@@ -1263,6 +1388,7 @@ func TestBinaryMalformedDesc(t *testing.T) {
 		{"invalid ins varint", []byte{binaryFormatVersion, 5, 0x80}, nil},
 		{"length overflow", mustUvarints(t, []byte{binaryFormatVersion}, math.MaxInt32+1, 0), nil},
 		{"ins overflow", mustUvarints(t, []byte{binaryFormatVersion}, 0, math.MaxInt32+2), nil},
+		{"zero-length unchanged section", []byte{binaryFormatVersion, 5, 0, 0, 0}, nil},
 		{"uvarint overflow", []byte{binaryFormatVersion, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02, 0}, nil},
 		{"cumulative old overflow", mustUvarints(t, []byte{binaryFormatVersion}, math.MaxInt32, 0, 1, 0), nil},
 		{"cumulative new overflow", mustUvarints(t, []byte{binaryFormatVersion}, 1, math.MaxInt32+1, 1, 0), nil},
@@ -1281,6 +1407,7 @@ func TestBinaryMalformedSet(t *testing.T) {
 		{"truncated length varint", []byte{binaryFormatVersion, 0x80}, nil},
 		{"missing ins varint", []byte{binaryFormatVersion, 5}, nil},
 		{"length overflow", mustUvarints(t, []byte{binaryFormatVersion}, math.MaxInt32+1, 0), nil},
+		{"zero-length unchanged section", []byte{binaryFormatVersion, 5, 0, 0, 0}, nil},
 		{"truncated inserted text", []byte{binaryFormatVersion, 0, 3, 'a'}, nil},
 		{"invalid utf8 inserted", []byte{binaryFormatVersion, 0, 2, 0xff}, ErrInvalidText},
 		{"CR in inserted", []byte{binaryFormatVersion, 0, 2, '\r'}, ErrInvalidText},
@@ -1372,6 +1499,7 @@ func TestJSONChangeDesc(t *testing.T) {
 		{"replacement overflow", []byte("[1,2147483648]")},
 		{"cumulative old overflow", []byte("[2147483647,-1,1,-1]")},
 		{"cumulative new overflow", []byte("[1,2147483647,0,1]")},
+		{"zero-length unchanged section", []byte("[5,-1,0,-1]")},
 		{"trailing garbage", []byte("[1,2]x")},
 		{"invalid utf8", append([]byte("[1,2]"), 0xff)},
 	}
@@ -1533,6 +1661,7 @@ func TestJSONChangeSetMalformed(t *testing.T) {
 		{"CR in line", []byte(`[[1,"a\rb"]]`), ErrInvalidText},
 		{"empty inner element", []byte("[[1,]]"), nil},
 		{"cumulative old overflow", []byte("[2147483647,1]"), nil},
+		{"zero-length unchanged section", []byte("[5,0]"), nil},
 		{"trailing garbage", []byte("[1] x"), nil},
 		{"invalid utf8 outside string", append([]byte("[]"), 0xff), nil},
 		{"invalid utf8 inside string", append(append([]byte(`[[0,"`), 0xff), '"', ']', ']'), nil},
