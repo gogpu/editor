@@ -1004,24 +1004,36 @@ func (cs *ChangeSet) Invert(doc *Text) *ChangeSet {
 		panic("document: change set length does not match document")
 	}
 	secs := cs.desc.sections
-	out := make([]int32, 0, len(secs))
+	out := make([]int32, len(secs))
 	var inserted [][]byte
 	pos := 0
 	for i := 0; i < len(secs); i += 2 {
-		ln := int(secs[i])
-		ins := secs[i+1]
+		ln, ins := secs[i], secs[i+1]
 		if ins < 0 {
-			out = append(out, secs[i], ins)
+			out[i], out[i+1] = ln, ins
 		} else {
-			out = append(out, ins, secs[i])
+			out[i], out[i+1] = ins, ln
 			if ln > 0 {
-				inserted = addInsert(inserted, out, doc.Slice(pos, pos+ln))
+				inserted = setInserted(inserted, i>>1, doc.Slice(pos, pos+int(ln)))
 			}
 		}
-		pos += ln
+		pos += int(ln)
 	}
 	checkSectionTotals(out)
 	return &ChangeSet{desc: ChangeDesc{sections: out}, inserted: inserted}
+}
+
+// setInserted stores text for pair index in inserted, growing it once to that
+// index. Entries before the first changed pair stay nil and the slice never
+// extends past the last changed pair.
+func setInserted(inserted [][]byte, pair int, text []byte) [][]byte {
+	if pair >= len(inserted) {
+		grown := make([][]byte, pair+1)
+		copy(grown, inserted)
+		inserted = grown
+	}
+	inserted[pair] = text
+	return inserted
 }
 
 // Compose combines two subsequent change sets. other must start in the
