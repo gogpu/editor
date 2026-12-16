@@ -1,6 +1,7 @@
 package document
 
 import (
+	"bytes"
 	"strings"
 	"sync"
 	"testing"
@@ -111,5 +112,88 @@ func BenchmarkLineLookup1M(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchIntOut = txt.LineStart(lines[i&4095])
+	}
+}
+
+var (
+	cm6BenchOnce sync.Once
+	cm6BenchDoc  *Text
+	cm6BenchSet  *ChangeSet
+	benchSetOut  *ChangeSet
+)
+
+// changeSetBenchFixture builds a 1 MiB ASCII document and a single-edit
+// ChangeSet replacing 16 bytes in the middle of it.
+func changeSetBenchFixture() (*Text, *ChangeSet) {
+	cm6BenchOnce.Do(func() {
+		data := bytes.Repeat([]byte("0123456789abcdef"), 1<<16) // 1 MiB
+		cm6BenchDoc = NewText(data)
+		mid := cm6BenchDoc.Len() / 2
+		cm6BenchSet = NewChangeSet(cm6BenchDoc, ChangeSpec{
+			From: mid, To: mid + 16, Insert: []byte("REPLACEMENT"),
+		})
+	})
+	return cm6BenchDoc, cm6BenchSet
+}
+
+// mapPosTarget is one sampled MapPos call: position and assoc.
+type mapPosTarget struct {
+	pos   int
+	assoc int
+}
+
+// makeMapPosTargets samples 1024 positions covering before, inside and after
+// the single edit of cs, alternating both assoc signs.
+func makeMapPosTargets(cs *ChangeSet) []mapPosTarget {
+	length := cs.Len()
+	from, to := 0, 0
+	for ch := range cs.Changes(false) {
+		from, to = ch.FromA, ch.ToA
+		break
+	}
+	const count = 1024
+	targets := make([]mapPosTarget, count)
+	for i := range targets {
+		var pos int
+		switch i & 3 {
+		case 0:
+			pos = from * i / count
+		case 1:
+			pos = from + (to-from)*i/count
+		case 2:
+			pos = to + (length-to)*i/count
+		default:
+			pos = length * i / count
+		}
+		assoc := -1
+		if i&1 == 1 {
+			assoc = 1
+		}
+		targets[i] = mapPosTarget{pos: pos, assoc: assoc}
+	}
+	return targets
+}
+
+// BenchmarkMapPos measures ChangeDesc.MapPos on a single-edit ChangeSet
+// (ADR-001 v2.2 Validation Criteria: < 100 ns).
+func BenchmarkMapPos(b *testing.B) {
+	_, cs := changeSetBenchFixture()
+	targets := makeMapPosTargets(cs)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		t := targets[i&1023]
+		benchIntOut = cs.MapPos(t.pos, t.assoc)
+	}
+}
+
+// BenchmarkInvert measures ChangeSet.Invert on a single-edit ChangeSet
+// (ADR-001 v2.2 Validation Criteria: < 1 us).
+func BenchmarkInvert(b *testing.B) {
+	doc, cs := changeSetBenchFixture()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSetOut = cs.Invert(doc)
 	}
 }
