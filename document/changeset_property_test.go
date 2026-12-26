@@ -131,7 +131,7 @@ func verifyChangesReconstruct(t *testing.T, cs *ChangeSet, oldDoc, newDoc []byte
 			if !bytes.Equal(oldDoc[posA:ch.FromA], newDoc[posB:ch.FromB]) {
 				t.Fatalf("individual=%v: gap %d..%d mismatch", individual, posA, ch.FromA)
 			}
-			if !bytes.Equal(ch.Inserted, newDoc[ch.FromB:ch.ToB]) {
+			if ch.Inserted != string(newDoc[ch.FromB:ch.ToB]) {
 				t.Fatalf("individual=%v: inserted %q != new doc slice %q",
 					individual, ch.Inserted, newDoc[ch.FromB:ch.ToB])
 			}
@@ -385,7 +385,7 @@ func propCheckInvertMirror(t *testing.T, cs, inv *ChangeSet, want string, it int
 		if q.FromA != p.FromB || q.ToA != p.ToB || q.FromB != p.FromA || q.ToB != p.ToA {
 			t.Fatalf("iter %d: inverted pair %d = %+v, mirror of %+v", it, i, q, p)
 		}
-		if !bytes.Equal(q.Inserted, oldBytes[p.FromA:p.ToA]) {
+		if q.Inserted != string(oldBytes[p.FromA:p.ToA]) {
 			t.Fatalf("iter %d: inverted inserted %q != old slice %q",
 				it, q.Inserted, oldBytes[p.FromA:p.ToA])
 		}
@@ -712,7 +712,7 @@ func propSameChanges(t *testing.T, a, b *ChangeSet, it int, label string) {
 		for i := range ca {
 			if ca[i].FromA != cb[i].FromA || ca[i].ToA != cb[i].ToA ||
 				ca[i].FromB != cb[i].FromB || ca[i].ToB != cb[i].ToB ||
-				!bytes.Equal(ca[i].Inserted, cb[i].Inserted) {
+				ca[i].Inserted != cb[i].Inserted {
 				t.Fatalf("iter %d %s: change %d %+v vs %+v", it, label, i, ca[i], cb[i])
 			}
 		}

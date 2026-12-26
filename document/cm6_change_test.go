@@ -566,13 +566,13 @@ func cm6ChangeSetIterated(t *testing.T, doc10 *Text) {
 		t.Fatalf("Changes count = %d, want 2", len(changes))
 	}
 	wantChanges := []Change{
-		{FromA: 4, ToA: 4, FromB: 4, ToB: 6, Inserted: []byte("ok")},
-		{FromA: 6, ToA: 8, FromB: 8, ToB: 8, Inserted: []byte{}},
+		{FromA: 4, ToA: 4, FromB: 4, ToB: 6, Inserted: "ok"},
+		{FromA: 6, ToA: 8, FromB: 8, ToB: 8, Inserted: ""},
 	}
 	for i, want := range wantChanges {
 		got := changes[i]
 		if got.FromA != want.FromA || got.ToA != want.ToA || got.FromB != want.FromB ||
-			got.ToB != want.ToB || !bytes.Equal(got.Inserted, want.Inserted) {
+			got.ToB != want.ToB || got.Inserted != want.Inserted {
 			t.Fatalf("change %d = {%d,%d,%d,%d,%q}, want {%d,%d,%d,%d,%q}", i,
 				got.FromA, got.ToA, got.FromB, got.ToB, got.Inserted,
 				want.FromA, want.ToA, want.FromB, want.ToB, want.Inserted)

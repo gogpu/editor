@@ -748,36 +748,36 @@ func lowCount(cs *ChangeSet) int {
 }
 
 func TestChangeSetMultiPairChanges(t *testing.T) {
-	// Multi-pair runs concatenate inserted text; single-pair slices are
-	// read-only and cut with cap == len.
+	// Multi-pair runs concatenate inserted text; Inserted is an immutable
+	// string view, so mutating a []byte copy cannot touch stored text.
 	multi := &ChangeSet{
 		desc:     ChangeDesc{sections: []int32{2, 1, 3, 2, 5, -1}},
 		inserted: [][]byte{[]byte("a"), []byte("bc")},
 	}
 	merged := collectChanges(multi, false)
 	if len(merged) != 1 || merged[0].FromA != 0 || merged[0].ToA != 5 ||
-		merged[0].FromB != 0 || merged[0].ToB != 3 || string(merged[0].Inserted) != "abc" {
+		merged[0].FromB != 0 || merged[0].ToB != 3 || merged[0].Inserted != "abc" {
 		t.Fatalf("merged multi-pair changes = %+v", merged)
 	}
 	split := collectChanges(multi, true)
-	if len(split) != 2 || string(split[0].Inserted) != "a" || string(split[1].Inserted) != "bc" {
+	if len(split) != 2 || split[0].Inserted != "a" || split[1].Inserted != "bc" {
 		t.Fatalf("individual multi-pair changes = %+v", split)
 	}
-	if cap(split[0].Inserted) != len(split[0].Inserted) {
-		t.Fatalf("single-pair Inserted cap %d != len %d", cap(split[0].Inserted), len(split[0].Inserted))
+	edited := []byte(split[0].Inserted)
+	if len(edited) != 1 {
+		t.Fatalf("individual Inserted len %d, want 1", len(edited))
 	}
-	extended := split[0].Inserted
-	extended = append(extended, 'X')
-	if string(extended) != "aX" {
-		t.Fatalf("append result = %q", extended)
+	edited[0] = 'X'
+	if string(edited) != "X" {
+		t.Fatalf("mutated copy = %q, want %q", edited, "X")
 	}
 	if string(multi.inserted[0]) != "a" {
-		t.Fatalf("appending to returned slice mutated stored text: %q", multi.inserted[0])
+		t.Fatalf("mutating a copy of Inserted changed stored text: %q", multi.inserted[0])
 	}
 	// Missing inserted entries are treated as empty text.
 	missing := &ChangeSet{desc: ChangeDesc{sections: []int32{0, 2, 1, -1}}}
 	missChanges := collectChanges(missing, false)
-	if len(missChanges) != 1 || len(missChanges[0].Inserted) != 0 {
+	if len(missChanges) != 1 || missChanges[0].Inserted != "" {
 		t.Fatalf("missing inserted entry changes = %+v", missChanges)
 	}
 }
@@ -1690,22 +1690,24 @@ func TestImmutabilityAliasing(t *testing.T) {
 	buf[0] = 'J'
 	equalBytes(t, cs.Apply(doc).Bytes(), "hello0123456789")
 
-	// Appending to text returned by Changes does not corrupt the set.
+	// Mutating a []byte copy of text returned by Changes does not corrupt the
+	// set: Inserted is an immutable string view.
 	var first Change
 	for ch := range cs.Changes(false) {
 		first = ch
 		break
 	}
-	if cap(first.Inserted) != len(first.Inserted) {
-		t.Fatalf("Inserted cap %d != len %d", cap(first.Inserted), len(first.Inserted))
+	copied := []byte(first.Inserted)
+	if len(copied) != len("hello") {
+		t.Fatalf("Inserted len %d != %d", len(copied), len("hello"))
 	}
-	_ = append(first.Inserted, '!')
+	copied[0] = 'J'
 	var again Change
 	for ch := range cs.Changes(false) {
 		again = ch
 		break
 	}
-	if string(again.Inserted) != "hello" {
+	if again.Inserted != "hello" {
 		t.Fatalf("stored inserted text mutated: %q", again.Inserted)
 	}
 
@@ -1723,7 +1725,7 @@ func TestImmutabilityAliasing(t *testing.T) {
 	// Invert of an insertion is a deletion with no inserted text.
 	inv := a.Invert(doc)
 	for ch := range inv.Changes(false) {
-		if len(ch.Inserted) != 0 {
+		if ch.Inserted != "" {
 			t.Fatalf("inverted insertion inserted = %q, want empty", ch.Inserted)
 		}
 	}
@@ -1737,7 +1739,9 @@ func TestImmutabilityAliasing(t *testing.T) {
 		repChange = ch
 		break
 	}
-	equalBytes(t, repChange.Inserted, "234")
+	if repChange.Inserted != "234" {
+		t.Fatalf("inverted replacement inserted = %q, want %q", repChange.Inserted, "234")
+	}
 	equalBytes(t, invRep.Apply(rep.Apply(doc)).Bytes(), "0123456789")
 }
 

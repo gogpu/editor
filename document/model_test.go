@@ -485,8 +485,8 @@ func TestModelSubscriberPanic(t *testing.T) {
 		BaseVersion: text.Version(),
 		UserEvent:   "outer",
 	}, "boom")
-	if got := strings.Join(log, ","); got != "A:outer" {
-		t.Fatalf("log after panic = %s, want A:outer", got)
+	if got := strings.Join(log, ","); got != "A:outer,B:outer" {
+		t.Fatalf("log after panic = %s, want A:outer,B:outer", got)
 	}
 	equalBytes(t, m.Text().Bytes(), "boa")
 
@@ -498,13 +498,13 @@ func TestModelSubscriberPanic(t *testing.T) {
 		UserEvent:   "third",
 	})
 	equalBytes(t, thirdNext.Bytes(), "boa!")
-	want := "A:outer,A:inner,B:inner,A:third,B:third"
+	want := "A:outer,B:outer,A:inner,B:inner,A:third,B:third"
 	if got := strings.Join(log, ","); got != want {
 		t.Fatalf("log after recovery = %s, want %s", got, want)
 	}
 
 	// Panic without a queued notification: the model stays usable and the
-	// interrupted notification is not retried.
+	// panicking callback is not retried.
 	m2 := NewModel(NewText([]byte("x")))
 	var calls []string
 	m2.Subscribe(func(_ *Text, _ *Text, tx Transaction) {
@@ -533,6 +533,108 @@ func TestModelSubscriberPanic(t *testing.T) {
 	mtApplyOK(t, m2, &Transaction{BaseVersion: m2.Text().Version(), UserEvent: "next"})
 	if got := strings.Join(calls, ","); got != "S:boom,S:next" {
 		t.Fatalf("calls = %s, want S:boom,S:next", got)
+	}
+}
+
+// TestModelSubscriberPanicKeepsHistoryConsistent pins the panic-delivery
+// contract against a stale history: an earlier subscriber panics on a skipped
+// edit; History, registered after it, must still receive that notification so
+// its inverse change is mapped through the skipped insertion. Undoing the
+// earlier edit then leaves the skipped text intact instead of deleting it.
+func TestModelSubscriberPanicKeepsHistoryConsistent(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	m := NewModel(NewText([]byte("")))
+	var log []string
+	m.Subscribe(func(_ *Text, _ *Text, tx Transaction) {
+		log = append(log, "panic:"+tx.UserEvent)
+		if tx.UserEvent == "skip" {
+			panic("subscriber failed")
+		}
+	})
+	h := NewHistory(HistoryConfig{})
+	detach := h.Attach(m)
+	defer detach()
+	m.Subscribe(func(_ *Text, _ *Text, tx Transaction) {
+		log = append(log, "later:"+tx.UserEvent)
+	})
+
+	cur := m.Text()
+	if _, err := m.Apply(&Transaction{
+		Changes:     NewChangeSet(cur, ChangeSpec{From: 0, To: 0, Insert: []byte("a")}),
+		BaseVersion: cur.Version(),
+		UserEvent:   "input.type",
+		Time:        base,
+	}); err != nil {
+		t.Fatalf("Apply edit: %v", err)
+	}
+	if got := h.UndoDepth(); got != 1 {
+		t.Fatalf("UndoDepth = %d, want 1", got)
+	}
+
+	cur = m.Text()
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		_, err := m.Apply(&Transaction{
+			Changes:     NewChangeSet(cur, ChangeSpec{From: 0, To: 0, Insert: []byte("X")}),
+			BaseVersion: cur.Version(),
+			SkipHistory: true,
+			UserEvent:   "skip",
+			Time:        base.Add(time.Second),
+		})
+		if err != nil {
+			t.Errorf("Apply skip edit: %v", err)
+		}
+	}()
+	if panicked == nil {
+		t.Fatal("Apply did not propagate the first subscriber panic")
+	}
+	if got, want := strings.Join(log, ","), "panic:input.type,later:input.type,panic:skip,later:skip"; got != want {
+		t.Fatalf("notification log = %s, want %s", got, want)
+	}
+	if got := string(m.Text().Bytes()); got != "Xa" {
+		t.Fatalf("document = %q, want %q", got, "Xa")
+	}
+
+	// Undo removes the recorded "a" and must keep the skipped "X": the inverse
+	// change was mapped through the skipped insertion.
+	undo, ok := h.Undo(m.Text(), SingleSelection(0, 0))
+	if !ok {
+		t.Fatal("Undo: ok = false")
+	}
+	if _, err := m.Apply(undo); err != nil {
+		t.Fatalf("Apply undo: %v", err)
+	}
+	if got := string(m.Text().Bytes()); got != "X" {
+		t.Fatalf("document after undo = %q, want %q (wrong-byte undo)", got, "X")
+	}
+	if got := h.UndoDepth(); got != 0 {
+		t.Fatalf("UndoDepth after undo = %d, want 0", got)
+	}
+	if got := h.RedoDepth(); got != 1 {
+		t.Fatalf("RedoDepth after undo = %d, want 1", got)
+	}
+}
+
+// TestModelZeroBaseVersionRejected pins that BaseVersion is mandatory: zero never
+// matches a production snapshot (versions start at 1) and is rejected like any
+// other stale version, for change and selection-only transactions.
+func TestModelZeroBaseVersionRejected(t *testing.T) {
+	m := NewModel(NewText([]byte("abc")))
+	if got := m.Text().Version(); got == 0 {
+		t.Fatalf("fresh snapshot Version() = 0, want >= 1")
+	}
+	cur := m.Text()
+	cs := NewChangeSet(cur, ChangeSpec{From: 0, To: 0, Insert: []byte("X")})
+	if _, err := m.Apply(&Transaction{Changes: cs}); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("change transaction with zero BaseVersion: err = %v, want ErrStaleVersion", err)
+	}
+	sel := SingleSelection(1, 1)
+	if _, err := m.Apply(&Transaction{Selection: &sel}); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("selection-only transaction with zero BaseVersion: err = %v, want ErrStaleVersion", err)
+	}
+	if got := string(m.Text().Bytes()); got != "abc" {
+		t.Fatalf("document changed: %q", got)
 	}
 }
 

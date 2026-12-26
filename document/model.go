@@ -8,7 +8,7 @@ import (
 )
 
 // Model is the mutable holder of the current Text snapshot and its
-// subscribers (ADR-001 v2.2 "Model"). It is single-writer: Apply is called
+// subscribers (ADR-001 v2.3 "Model"). It is single-writer: Apply is called
 // from one logical writer goroutine, mu serializes applies and protects the
 // subscriber list and notification queue, and readers load the current
 // snapshot atomically without locking.
@@ -51,7 +51,7 @@ func (m *Model) Text() *Text {
 
 // Apply validates and applies tx to the current snapshot, publishes the new
 // snapshot when tx carries changes, and then notifies subscribers in
-// registration order outside the lock (ADR-001 v2.2 "Model").
+// registration order outside the lock (ADR-001 v2.3 "Model").
 //
 // A nil transaction returns an error rather than panicking because input may
 // arrive over the wire. Validation failures wrap ErrStaleVersion,
@@ -62,10 +62,12 @@ func (m *Model) Text() *Text {
 //
 // A subscriber may call Apply re-entrantly: the nested call publishes and
 // returns before its notification runs, and the queued notification is
-// delivered after the current round. If a subscriber panics, the panic
-// propagates to the outer Apply while the model stays usable; remaining
-// queued notifications are delivered by the next Apply call and the
-// interrupted notification is not retried.
+// delivered after the current round. A panic in a subscriber is recovered for
+// the other subscribers of that notification: every subscriber registered for
+// it still receives it exactly once (History included), then the first panic
+// is re-raised to the caller of Apply. The panicking callback is not retried;
+// notifications queued by nested Apply calls stay queued and are delivered by
+// the next Apply call.
 func (m *Model) Apply(tx *Transaction) (*Text, error) {
 	if tx == nil {
 		return nil, fmt.Errorf("document: nil transaction")
@@ -157,7 +159,8 @@ func validateSelection(sel *Selection, t *Text, what string) error {
 // notification's delivery starts; subscribing or unsubscribing during a
 // notification takes effect from the next notification. Subscribers receive
 // the applied transaction by value, so mutating a copy cannot affect other
-// subscribers or the model.
+// subscribers or the model. A panic in one subscriber does not prevent the
+// others from receiving the same notification (see Apply).
 func (m *Model) Subscribe(fn func(prev, next *Text, tx Transaction)) (unsubscribe func()) {
 	if fn == nil {
 		panic("document: nil subscriber")
@@ -192,10 +195,44 @@ func (m *Model) deliver() {
 		if !ok {
 			return
 		}
-		for _, sub := range subs {
-			sub.fn(notice.prev, notice.next, notice.tx)
+		deliverNotice(subs, notice)
+	}
+}
+
+// deliverNotice invokes every subscriber registered for one notice in
+// registration order. A panic in a subscriber is recovered so the remaining
+// subscribers still receive the notice exactly once (History included); the
+// first panic is then re-raised to the caller of Apply. The panicking callback
+// is not retried, and notices queued by nested Apply calls stay queued for the
+// next Apply.
+func deliverNotice(subs []modelSubscriber, notice modelNotice) {
+	var (
+		first    any
+		panicked bool
+	)
+	for _, sub := range subs {
+		if p, failed := callSubscriber(sub, notice); failed && !panicked {
+			first, panicked = p, true
 		}
 	}
+	if panicked {
+		panic(first)
+	}
+}
+
+// callSubscriber invokes one subscriber once, reporting a recovered panic.
+// The completed flag distinguishes a normal return from an in-flight panic
+// (recover must be called by the deferred function itself).
+func callSubscriber(sub modelSubscriber, notice modelNotice) (p any, panicked bool) {
+	completed := false
+	defer func() {
+		if !completed {
+			p, panicked = recover(), true
+		}
+	}()
+	sub.fn(notice.prev, notice.next, notice.tx)
+	completed = true
+	return nil, false
 }
 
 // beginDelivery claims the delivery loop, reporting false when another call

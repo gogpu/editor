@@ -17,15 +17,35 @@ const (
 	IsolateFull
 )
 
-// histOrigin marks a transaction produced by History.Undo or History.Redo.
-// It is unexported so a transaction from outside the package cannot spoof a
-// history operation; History sets it in Phase 1d and it is never serialized.
-type histOrigin struct{}
+// histOrigin marks a transaction produced by History.Undo, Redo,
+// UndoSelection or RedoSelection and records the history state it was built
+// from (CM6's fromHistory annotation, codemirror/commands src/history.ts:7,
+// :58-65, commit 6f83cb9). It is unexported so a transaction from outside the
+// package cannot spoof a history operation; History accepts it only while
+// state is still its current snapshot, and it is never serialized.
+type histOrigin struct {
+	// state is the history snapshot the operation was built from.
+	state *historyState
+	// side is the branch the event is popped from.
+	side branchSide
+	// rest is the remaining branch after the pop, with the popped event's
+	// lazy mapping applied.
+	rest []histEvent
+	// selection is the selection that undoing or redoing restores to the
+	// opposite branch.
+	selection Selection
+}
 
 // Transaction is one atomic change of a Model: a change set, the selections
 // around it and metadata used by subscribers, History and remote
 // collaboration (codemirror/state src/transaction.ts, commit 821d9b7).
-// Zero values mean a normal local edit.
+//
+// Metadata fields have zero-value defaults: Time zero is filled by Model.Apply,
+// an empty UserEvent is allowed, SkipHistory and Remote false, IsolateNone,
+// nil selections. BaseVersion is mandatory: it must capture the current
+// snapshot's version, and zero is never a valid version (versions start at 1)
+// — a zero BaseVersion is rejected with ErrStaleVersion, never treated as
+// "current".
 type Transaction struct {
 	// Changes holds the edit; nil or an empty change set describes a
 	// selection-only transaction.
@@ -36,8 +56,10 @@ type Transaction struct {
 	// StartSelection is the issuing view's selection before the change; nil
 	// for remote and programmatic edits.
 	StartSelection *Selection
-	// BaseVersion is the document version the transaction was built on;
-	// Model.Apply rejects a stale transaction with ErrStaleVersion.
+	// BaseVersion is the document version the transaction was built on and is
+	// mandatory: it must equal the current Text's Version(). Versions start at
+	// 1, so zero never matches; Model.Apply rejects a stale or zero value with
+	// ErrStaleVersion.
 	BaseVersion uint64
 	// Time is the transaction time; Model.Apply fills time.Now() when zero.
 	Time time.Time
@@ -55,6 +77,6 @@ type Transaction struct {
 	SiteID uint32
 	// SeqNo is the per-site sequence number for CRDT use.
 	SeqNo uint64
-	// origin is set only by History.Undo and History.Redo.
+	// origin is set only by History.Undo, Redo, UndoSelection and RedoSelection.
 	origin *histOrigin
 }

@@ -50,7 +50,7 @@ func raceCheckLines(txt *Text, data []byte) error {
 	}
 	count := 0
 	for _, content := range txt.Lines(0, txt.LineCount()) {
-		if bytes.IndexByte(content, '\n') >= 0 {
+		if strings.IndexByte(content, '\n') >= 0 {
 			return errors.New("Lines yielded a newline inside a line")
 		}
 		count++
@@ -61,8 +61,8 @@ func raceCheckLines(txt *Text, data []byte) error {
 	return nil
 }
 
-// raceCheckSlices verifies Slice and Chunks and that appending to every
-// returned slice never touches shared storage.
+// raceCheckSlices verifies Slice and Chunks and that mutating returned data
+// never touches shared storage.
 func raceCheckSlices(txt *Text, data []byte) error {
 	if len(data) > 0 {
 		mid := nextRuneStart(string(data), len(data)/2)
@@ -77,10 +77,10 @@ func raceCheckSlices(txt *Text, data []byte) error {
 	}
 	var joined []byte
 	for c := range txt.Chunks(0, txt.Len()) {
-		if cap(c) != len(c) {
-			return fmt.Errorf("chunk cap %d != len %d", cap(c), len(c))
+		b := []byte(c)
+		if len(b) > 0 {
+			b[0] = 'Z'
 		}
-		_ = append(c, 'Z')
 		joined = append(joined, c...)
 	}
 	if !bytes.Equal(joined, data) {
