@@ -74,7 +74,7 @@ func cm6Depth(txt *Text) int {
 func chunksString(txt *Text, from, to int) string {
 	var b strings.Builder
 	for c := range txt.Chunks(from, to) {
-		b.Write(c)
+		b.WriteString(c)
 	}
 	return b.String()
 }
@@ -248,13 +248,13 @@ func TestCM6TextIterable(t *testing.T) {
 	text0, doc0 := cm6Fixture()
 	var build strings.Builder
 	for line, value := range doc0.Lines(0, doc0.LineCount()) {
-		if bytes.IndexByte(value, '\n') >= 0 {
+		if strings.IndexByte(value, '\n') >= 0 {
 			t.Fatalf("line %d content contains a newline", line)
 		}
 		if line > 0 {
 			build.WriteByte('\n')
 		}
-		build.Write(value)
+		build.WriteString(value)
 	}
 	if build.String() != text0 {
 		t.Fatalf("rebuilt document differs from fixture (len %d vs %d)", build.Len(), len(text0))
@@ -292,7 +292,7 @@ func TestCM6TextSubsections(t *testing.T) {
 	for _, tc := range cases {
 		var first string
 		for c := range doc0.Chunks(tc.from, tc.to) {
-			first = string(c)
+			first = c
 			break
 		}
 		if first != tc.want {
@@ -313,7 +313,7 @@ func TestCM6TextIterateLines(t *testing.T) {
 	get := func(from, to int) string {
 		var parts []string
 		for _, content := range txt.Lines(from, to) {
-			parts = append(parts, string(content))
+			parts = append(parts, content)
 		}
 		return strings.Join(parts, "\n")
 	}

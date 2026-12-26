@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"iter"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // Position is a 0-based line and column. Column is measured in the units of
@@ -99,6 +100,31 @@ func (t *Text) pieceBytes(p piece) []byte {
 	return c[p.offset:end:end]
 }
 
+// viewString returns an immutable, zero-copy string view over b and empty
+// string when b is empty.
+//
+// Invariant (ADR-001 v2.3, "Immutable public views"): the bytes of b must never
+// be modified again while the string exists. Callers may pass only storage the
+// store and ChangeSet invariants already freeze:
+//   - original chunks are read-only after Load (store.origChunks);
+//   - add chunks are written only by appending at their end (store.reserve
+//     returns newly reserved ranges), and a published range is never rewritten;
+//   - compaction builds fresh store and arena storage and leaves every old
+//     snapshot valid;
+//   - ChangeSet inserted text is immutable after construction, Compose, Map
+//     and decode.
+//
+// It must never be applied to a reusable scratch buffer such as the line
+// reader buffer: the next use would rewrite the string's bytes. Multi-piece
+// lines are therefore copied with string(buf). This helper is the only place
+// the document package converts bytes to a string view.
+func viewString(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b)) //nolint:gosec // G103: viewString only views immutable store/ChangeSet bytes; see the invariant above.
+}
+
 // byteAt returns the byte at offset; offset must be in [0, Len).
 func (t *Text) byteAt(offset int) byte {
 	res, ok := t.view().seek(t.root, t.rootIsLeaf, dimBytes, toInt32(offset), biasRight)
@@ -137,12 +163,14 @@ func (t *Text) checkLine(n int) {
 	}
 }
 
-// Chunks returns an iterator over zero-copy read-only slices covering byte
-// range [from, to). Every slice is cut with a full slice expression and must
-// not be modified. Bad ranges or mid-rune offsets panic.
-func (t *Text) Chunks(from, to int) iter.Seq[[]byte] {
+// Chunks returns an iterator over zero-copy immutable string views covering
+// byte range [from, to). Every string views the piece-backed chunk bytes
+// directly (no copy), is immutable by type, and stays valid while it is
+// referenced — including after the snapshot is dropped. Bad ranges or mid-rune
+// offsets panic.
+func (t *Text) Chunks(from, to int) iter.Seq[string] {
 	t.checkRange(from, to)
-	return func(yield func([]byte) bool) {
+	return func(yield func(string) bool) {
 		if from == to {
 			return
 		}
@@ -154,8 +182,7 @@ func (t *Text) Chunks(from, to int) iter.Seq[[]byte] {
 			if take > remain {
 				take = remain
 			}
-			s := data[:take:take]
-			if !yield(s) {
+			if !yield(viewString(data[:take])) {
 				return
 			}
 			remain -= take
@@ -294,14 +321,17 @@ func (t *Text) Line(n int) []byte {
 }
 
 // Lines iterates over line numbers [from, to), yielding the line number and
-// its content without the terminating '\n'. The content slice is read-only and
-// valid until the next iteration step; it may alias an internal buffer.
-func (t *Text) Lines(from, to int) iter.Seq2[int, []byte] {
+// its content without the terminating '\n'. Content is an immutable string,
+// valid while referenced (also after the snapshot is dropped): a line held by
+// one piece is a zero-copy view of the chunk bytes, while a line spanning
+// pieces is a fresh string copied out of the line reader's scratch buffer.
+// Bad line ranges panic.
+func (t *Text) Lines(from, to int) iter.Seq2[int, string] {
 	lineCount := t.LineCount()
 	if from < 0 || to < from || to > lineCount {
 		panic("document: line range out of bounds")
 	}
-	return func(yield func(int, []byte) bool) {
+	return func(yield func(int, string) bool) {
 		if from == to {
 			return
 		}
@@ -332,16 +362,25 @@ type lineReader struct {
 	buf []byte
 }
 
-// next returns the next line content and whether it ended with a newline.
-func (lr *lineReader) next() ([]byte, bool) {
+// next returns the next line content and whether it ended with a newline. A
+// line inside one piece is a zero-copy immutable view; a line assembled from
+// several pieces is copied with string(lr.buf) because lr.buf is reused by the
+// next call.
+func (lr *lineReader) next() (string, bool) {
 	if !lr.w.valid {
-		return lr.buf[:0:0], false
+		return "", false
 	}
 	data := lr.w.data()
 	if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
 		lr.w.consume(toInt32(idx))
 		lr.w.consume(1)
-		return data[:idx:idx], true
+		return viewString(data[:idx]), true
+	}
+	if !lr.w.hasNextPiece() {
+		// Final line without a trailing newline held by one piece: the bytes
+		// are immutable chunk storage, so return a zero-copy view.
+		lr.w.next()
+		return viewString(data), false
 	}
 	lr.buf = lr.buf[:0]
 	lr.buf = append(lr.buf, data...)
@@ -352,12 +391,12 @@ func (lr *lineReader) next() ([]byte, bool) {
 			lr.buf = append(lr.buf, seg[:idx]...)
 			lr.w.consume(toInt32(idx))
 			lr.w.consume(1)
-			return lr.buf[:len(lr.buf):len(lr.buf)], true
+			return string(lr.buf), true
 		}
 		lr.buf = append(lr.buf, seg...)
 		lr.w.consume(toInt32(len(seg)))
 	}
-	return lr.buf[:len(lr.buf):len(lr.buf)], false
+	return string(lr.buf), false
 }
 
 // validateEncoding panics on an unknown Encoding.
@@ -687,6 +726,17 @@ func (w *pieceWalker) next() {
 		return
 	}
 	w.nextSlot()
+}
+
+// hasNextPiece reports whether another piece follows the current one without
+// advancing the walker.
+func (w *pieceWalker) hasNextPiece() bool {
+	if !w.valid {
+		return false
+	}
+	n := *w
+	n.next()
+	return n.valid
 }
 
 // nextSlot advances to the next slot in the current leaf or ascends.

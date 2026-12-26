@@ -68,14 +68,17 @@ type ChangeSpec struct {
 }
 
 // Change describes one changed range in original and new coordinates.
-// Inserted is read-only: it is cut with a full slice expression or freshly
-// allocated, and must not be modified by the caller.
+// Inserted is the immutable inserted text of the change: a zero-copy string
+// view over the ChangeSet's inserted bytes for a single changed pair, or a
+// fresh string for a merged run of adjacent pairs; it is valid while
+// referenced, including after the ChangeSet is dropped, and is empty when the
+// change inserts nothing.
 type Change struct {
 	FromA    int
 	ToA      int
 	FromB    int
 	ToB      int
-	Inserted []byte
+	Inserted string
 }
 
 // ChangedRange is the extent of a change in original coordinates (FromA-ToA)
@@ -105,9 +108,9 @@ type ChangeDesc struct {
 }
 
 // ChangeSet is a ChangeDesc together with the inserted text. It is immutable
-// after construction: inserted text is copied at construction and every
-// returned slice is read-only. A ChangeSet applies only to a document whose
-// length equals Len().
+// after construction: inserted text is copied at construction and never
+// modified afterwards, so Changes can yield immutable string views over it. A
+// ChangeSet applies only to a document whose length equals Len().
 type ChangeSet struct {
 	desc     ChangeDesc
 	inserted [][]byte
@@ -971,13 +974,15 @@ func (cs *ChangeSet) ChangedRanges(individual bool) iter.Seq[ChangedRange] {
 }
 
 // Changes iterates over changed ranges with their inserted text
-// (codemirror/state src/change.ts:260-262, commit 821d9b7). Inserted is
-// read-only. When individual is true, adjacent changed pairs are reported
-// separately.
+// (codemirror/state src/change.ts:260-262, commit 821d9b7). Inserted is an
+// immutable string: a zero-copy view of the ChangeSet's inserted bytes for a
+// single changed pair, or a fresh string for a merged run of adjacent pairs
+// when individual is false. When individual is true, adjacent changed pairs
+// are reported separately.
 func (cs *ChangeSet) Changes(individual bool) iter.Seq[Change] {
 	return func(yield func(Change) bool) {
 		eachChange(&cs.desc, cs.inserted, individual, func(r ChangedRange, text []byte) bool {
-			return yield(Change{FromA: r.FromA, ToA: r.ToA, FromB: r.FromB, ToB: r.ToB, Inserted: text})
+			return yield(Change{FromA: r.FromA, ToA: r.ToA, FromB: r.FromB, ToB: r.ToB, Inserted: viewString(text)})
 		})
 	}
 }
@@ -993,9 +998,10 @@ func (cs *ChangeSet) Apply(t *Text) *Text {
 		return t
 	}
 	var specs []editSpec
-	for ch := range cs.Changes(false) {
-		specs = append(specs, editSpec{from: ch.FromA, to: ch.ToA, insert: ch.Inserted})
-	}
+	eachChange(&cs.desc, cs.inserted, false, func(r ChangedRange, text []byte) bool {
+		specs = append(specs, editSpec{from: r.FromA, to: r.ToA, insert: text})
+		return true
+	})
 	return t.edit(specs)
 }
 

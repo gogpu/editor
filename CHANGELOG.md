@@ -27,4 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offsets: chunks, layers, `Update` with an inclusive filter, `Map`, `Between`, `Cursor`), `Selection` and
   `SelectionRange`, `Transaction`, the `Model` holder (validating `Apply`, subscriber notifications, compaction),
   and binary + JSON serialisation of selections and transactions.
+- `document/`: `Text.Chunks` and `Text.Lines` yield immutable string views and `Change.Inserted` is an immutable
+  string (ADR-001 v2.3): piece-backed ranges are zero-copy, a line spanning pieces is copied, and `Text.Slice`,
+  `Bytes`, `Line` and `AppendLine` still return fresh copies.
 - Initial project structure.

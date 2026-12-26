@@ -113,7 +113,7 @@ func checkTextLinesIterator(t *testing.T, txt *Text, doc string) {
 	var gotNums []int
 	for i, l := range txt.Lines(0, txt.LineCount()) {
 		gotNums = append(gotNums, i)
-		gotLines = append(gotLines, string(l))
+		gotLines = append(gotLines, l)
 	}
 	if len(gotLines) != len(lines) {
 		t.Fatalf("Lines yielded %d, want %d", len(gotLines), len(lines))
@@ -150,14 +150,11 @@ func checkTextRange(t *testing.T, txt *Text, doc string, from, to int) {
 	var builder strings.Builder
 	chunks := 0
 	for c := range txt.Chunks(from, to) {
-		if len(c) == 0 {
+		if c == "" {
 			t.Fatalf("Chunks(%d,%d) yielded empty chunk", from, to)
 		}
-		if cap(c) != len(c) {
-			t.Fatalf("Chunks(%d,%d) chunk cap %d != len %d", from, to, cap(c), len(c))
-		}
 		chunks++
-		builder.Write(c)
+		builder.WriteString(c)
 	}
 	if builder.String() != doc[from:to] {
 		t.Fatalf("Chunks(%d,%d) = %q, want %q", from, to, builder.String(), doc[from:to])
@@ -188,10 +185,12 @@ func TestTextAppendDoesNotTouchSharedChunk(t *testing.T) {
 	chunks := 0
 	for c := range txt.Chunks(0, txt.Len()) {
 		chunks++
-		if cap(c) != len(c) {
-			t.Fatalf("chunk cap %d != len %d", cap(c), len(c))
+		// Chunks yield immutable string views; writing to a []byte copy must
+		// never reach the shared chunk storage.
+		b := []byte(c)
+		for i := range b {
+			b[i] = 'Z'
 		}
-		_ = append(c, 'Z')
 	}
 	if chunks == 0 {
 		t.Fatal("no chunks yielded")
@@ -221,7 +220,7 @@ func TestTextMultiPieceLines(t *testing.T) {
 	}
 	var got []string
 	for _, l := range txt.Lines(0, txt.LineCount()) {
-		got = append(got, string(l))
+		got = append(got, l)
 	}
 	if strings.Join(got, "|") != strings.Join(lines, "|") {
 		t.Fatalf("Lines = %q, want %q", got, lines)
@@ -248,7 +247,7 @@ func TestTextLinesAndChunksEarlyStop(t *testing.T) {
 	txt := textFromPieces(t, "l0\nl1\nl2\nl3\n", []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1})
 	count := 0
 	for line, content := range txt.Lines(0, txt.LineCount()) {
-		if count == 0 && (line != 0 || string(content) != "l0") {
+		if count == 0 && (line != 0 || content != "l0") {
 			t.Fatalf("first line (%d,%q)", line, content)
 		}
 		count++
@@ -285,7 +284,7 @@ func TestTextLineRanges(t *testing.T) {
 			var nums []int
 			for n, l := range txt.Lines(from, to) {
 				nums = append(nums, n)
-				got = append(got, string(l))
+				got = append(got, l)
 			}
 			wantCount := to - from
 			if len(got) != wantCount {

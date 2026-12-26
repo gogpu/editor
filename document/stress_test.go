@@ -122,10 +122,6 @@ func checkStressResult(t *testing.T, base *Text, baseData string, variants []*Te
 	}
 }
 
-func appendByte(slice []byte, b byte) []byte {
-	return append(slice, b)
-}
-
 func isRuneStartString(s string, i int) bool {
 	return i >= 0 && i < len(s) && (s[i]&0xC0) != 0x80
 }
@@ -151,16 +147,13 @@ func readStressSnapshot(txt *Text, want string) error {
 	if len(line) == 0 {
 		return errors.New("line unexpectedly empty")
 	}
-	// Chunks are read-only views cut with cap == len; appending reallocates
-	// and must never alter shared chunks.
+	// Chunks yield immutable string views; writing to a []byte copy must
+	// never alter shared chunks.
 	var joined []byte
 	for c := range txt.Chunks(0, txt.Len()) {
-		if cap(c) != len(c) {
-			return fmt.Errorf("chunk cap %d != len %d", cap(c), len(c))
-		}
-		appended := appendByte(c, 'Q')
-		if len(appended) == len(c) {
-			return errors.New("append reused chunk backing array")
+		b := []byte(c)
+		for i := range b {
+			b[i] = 'Q'
 		}
 		joined = append(joined, c...)
 	}
@@ -170,7 +163,7 @@ func readStressSnapshot(txt *Text, want string) error {
 	// Lines iterator content must stay intact while the writer runs.
 	count := 0
 	for _, content := range txt.Lines(0, txt.LineCount()) {
-		if bytes.IndexByte(content, '\n') >= 0 {
+		if strings.IndexByte(content, '\n') >= 0 {
 			return errors.New("Lines yielded a newline inside a line")
 		}
 		count++

@@ -201,8 +201,8 @@ func checkDocOracle(t testing.TB, txt *Text, oracle string, rng *rand.Rand, full
 		t.Fatalf("Chunks over document = %q, want %q", got, oracle)
 	}
 	for c := range txt.Chunks(0, txt.Len()) {
-		if len(c) == 0 || cap(c) != len(c) {
-			t.Fatalf("chunk len=%d cap=%d", len(c), cap(c))
+		if c == "" {
+			t.Fatal("Chunks yielded an empty chunk")
 		}
 	}
 	checkSlicesAgainstOracle(t, txt, oracle, rng)
@@ -244,7 +244,7 @@ func checkAllLinesIterator(t testing.TB, txt *Text, lines []string) {
 		if n != count {
 			t.Fatalf("Lines yielded number %d, want %d", n, count)
 		}
-		if string(content) != lines[n] {
+		if content != lines[n] {
 			t.Fatalf("Lines[%d] = %q, want %q", n, content, lines[n])
 		}
 		count++
@@ -261,7 +261,7 @@ func checkLinesRange(t testing.TB, txt *Text, lines []string, from, to int) {
 		if line != n {
 			t.Fatalf("Lines(%d,%d) yielded %d, want %d", from, to, line, n)
 		}
-		if string(content) != lines[line] {
+		if content != lines[line] {
 			t.Fatalf("Lines(%d,%d) line %d = %q, want %q", from, to, line, content, lines[line])
 		}
 		n++
@@ -640,37 +640,52 @@ func TestReturnedSlicesAppendSafe(t *testing.T) {
 		{"base", base, baseDoc},
 		{"edited", edited, editedDoc},
 	}
-	check := func(txt *Text, want string) {
-		t.Helper()
-		for c := range txt.Chunks(0, txt.Len()) {
-			if cap(c) != len(c) {
-				t.Fatalf("chunk cap %d != len %d", cap(c), len(c))
-			}
-			_ = append(c, 'Z')
-		}
-		for c := range txt.Chunks(1, txt.Len()-1) {
-			_ = append(c, 'Z')
-		}
-		for n := 0; n < txt.LineCount(); n++ {
-			_ = append(txt.Line(n), 'Z')
-			_ = append(txt.AppendLine(nil, n), 'Z')
-		}
-		for _, content := range txt.Lines(0, txt.LineCount()) {
-			_ = append(content, 'Z')
-		}
-		_ = append(txt.Slice(0, txt.Len()), 'Z')
-		_ = append(txt.Slice(0, 0), 'Z')
-		_ = append(txt.Bytes(), 'Z')
-		if got := string(txt.Bytes()); got != want {
-			t.Fatalf("document changed after appending to slices: %q, want %q", got, want)
-		}
-	}
 	for _, s := range snapshots {
-		check(s.txt, s.want)
+		propMutateReturned(t, s.txt, s.want)
 	}
 	// Cross-check both snapshots after every append pass.
 	for _, s := range snapshots {
-		check(s.txt, s.want)
+		propMutateReturned(t, s.txt, s.want)
+	}
+}
+
+// propMutateReturned writes to or appends to every value the public Text API
+// returns and verifies the document content stays want.
+func propMutateReturned(t *testing.T, txt *Text, want string) {
+	t.Helper()
+	propMutateStringViews(txt)
+	for n := 0; n < txt.LineCount(); n++ {
+		_ = append(txt.Line(n), 'Z')
+		_ = append(txt.AppendLine(nil, n), 'Z')
+	}
+	_ = append(txt.Slice(0, txt.Len()), 'Z')
+	_ = append(txt.Slice(0, 0), 'Z')
+	_ = append(txt.Bytes(), 'Z')
+	if got := string(txt.Bytes()); got != want {
+		t.Fatalf("document changed after mutating returned data: %q, want %q", got, want)
+	}
+}
+
+// propMutateStringViews writes to []byte copies of Chunks and Lines views;
+// the immutable strings and the document must not change.
+func propMutateStringViews(txt *Text) {
+	for c := range txt.Chunks(0, txt.Len()) {
+		b := []byte(c)
+		for i := range b {
+			b[i] = 'Z'
+		}
+	}
+	for c := range txt.Chunks(1, txt.Len()-1) {
+		b := []byte(c)
+		for i := range b {
+			b[i] = 'Z'
+		}
+	}
+	for _, content := range txt.Lines(0, txt.LineCount()) {
+		b := []byte(content)
+		for i := range b {
+			b[i] = 'Z'
+		}
 	}
 }
 
