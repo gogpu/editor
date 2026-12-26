@@ -11,8 +11,8 @@
 //     UTF-16 code units and Unicode scalar values. Splits and concatenations
 //     share untouched subtrees; old snapshots stay valid forever.
 //   - Layer 3 (changes): ChangeDesc and ChangeSet (CodeMirror 6 semantics over
-//     UTF-8 byte offsets), RangeSet, Selection, Transaction and the Model
-//     snapshot holder.
+//     UTF-8 byte offsets), RangeSet, Selection, Transaction, the Model
+//     snapshot holder and History (CodeMirror 6 undo/redo).
 //
 // Text is an immutable snapshot. Every read operation is lock-free and safe to
 // call concurrently with writers: a snapshot holds its own slice headers cut
