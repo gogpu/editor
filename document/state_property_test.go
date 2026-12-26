@@ -1564,7 +1564,7 @@ func (r *propReentrant) verifyPanicked(it int, panicked bool, outerErr error, ou
 	if got := string(r.m.Text().Bytes()); got != wantText {
 		r.t.Fatalf("iter %d: text after panic = %q, want %q", it, got, wantText)
 	}
-	propCheckLog(r.t, it, r.log, "after panic", "A:outer:start,A:outer:after-inner")
+	propCheckLog(r.t, it, r.log, "after panic", "A:outer:start,A:outer:after-inner,B:outer")
 	// The queued nested notification is delivered by the next Apply before
 	// its own notification.
 	cur := r.m.Text()
@@ -1577,7 +1577,7 @@ func (r *propReentrant) verifyPanicked(it int, panicked bool, outerErr error, ou
 		r.t.Fatalf("iter %d: recovery Apply: %v", it, err)
 	}
 	propCheckLog(r.t, it, r.log, "after recovery",
-		"A:outer:start,A:outer:after-inner,A:inner:start,A:inner:end,B:inner,A:third:start,A:third:end,B:third")
+		"A:outer:start,A:outer:after-inner,B:outer,A:inner:start,A:inner:end,B:inner,A:third:start,A:third:end,B:third")
 	wantText += string(thirdIns)
 	if got := string(r.m.Text().Bytes()); got != wantText {
 		r.t.Fatalf("iter %d: text after recovery = %q, want %q", it, got, wantText)

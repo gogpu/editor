@@ -35,4 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `document/`: `Text.Chunks` and `Text.Lines` yield immutable string views and `Change.Inserted` is an immutable
   string (ADR-001 v2.3): piece-backed ranges are zero-copy, a line spanning pieces is copied, and `Text.Slice`,
   `Bytes`, `Line` and `AppendLine` still return fresh copies.
+- `document/`: a panicking `Model` subscriber no longer hides a transaction from later subscribers (History
+  included): the current notification is delivered to every subscriber exactly once before the first panic is
+  re-raised, the panicking callback is not retried, and notifications queued by nested `Apply` calls stay queued
+  for the next `Apply`.
 - Initial project structure.
