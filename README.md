@@ -73,6 +73,8 @@ Part of the [gogpu](https://github.com/gogpu) Pure Go GPU ecosystem:
 | [ui](https://github.com/gogpu/ui) | GUI toolkit |
 | **editor** | **Text/Code editor widget** ← you are here |
 
+Parsing runtime: [treesitter](https://github.com/viridarius/treesitter) — a pure-Go, incremental, tree-sitter-compatible parsing runtime (early development; the API is not published yet), from the same developers in the [viridarius](https://github.com/viridarius) org.
+
 ## Contributing
 
 Contributions welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow. Architecture decisions and open questions are discussed in the [RFC discussion](https://github.com/orgs/gogpu/discussions/495).
